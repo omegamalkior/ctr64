@@ -676,6 +676,48 @@ index ac4e150..855667d 100644
  	void clearBuffer();
  	void setCleared(bool _cleared);
  	DepthBuffer *findBuffer(u32 _address);
+diff --git a/GLideN64/src/DisplayWindow.cpp b/GLideN64/src/DisplayWindow.cpp
+index c817af3..e4bcdd1 100644
+--- a/GLideN64/src/DisplayWindow.cpp
++++ b/GLideN64/src/DisplayWindow.cpp
+@@ -8,6 +8,10 @@
+ #include "PluginAPI.h"
+ #include "FrameBuffer.h"
+ 
++#ifdef __3DS__
++DisplayWindow * g_ctr64DisplayWindow = nullptr;
++#endif
++
+ bool DisplayWindow::start()
+ {
+ 	if (!_start())
+diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
+index fe42b7f..fe1c6b7 100644
+--- a/GLideN64/src/DisplayWindow.h
++++ b/GLideN64/src/DisplayWindow.h
+@@ -90,8 +90,22 @@ private:
+ 
+ };
+ 
++#ifdef __3DS__
++/* ctr64: dwnd() is called for every vertex load and triangle. The window object is looked up
++ * once (DisplayWindow::get() is a call into the backend with a static-initialisation guard). */
++extern DisplayWindow * g_ctr64DisplayWindow;
++inline
++DisplayWindow & dwnd()
++{
++	DisplayWindow * w = g_ctr64DisplayWindow;
++	if (__builtin_expect(w == nullptr, 0))
++		w = g_ctr64DisplayWindow = &DisplayWindow::get();
++	return *w;
++}
++#else
+ inline
+ DisplayWindow & dwnd()
+ {
+ 	return DisplayWindow::get();
+ }
++#endif
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
 index 68cf2bf..5ea41b3 100644
 --- a/GLideN64/src/FrameBuffer.cpp
