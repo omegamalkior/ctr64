@@ -7988,7 +7988,7 @@ index 6a90cf0..3e2f1f0 100644
      /* add some useful properties to ROM_PARAMS */
      ROM_PARAMS.systemtype = rom_country_code_to_system_type(ROM_HEADER.Country_code);
 diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
-index ef31870..e37b7b3 100644
+index ef31870..a1e5bd0 100644
 --- a/mupen64plus-core/src/main/savestates.c
 +++ b/mupen64plus-core/src/main/savestates.c
 @@ -197,7 +197,20 @@ static void savestates_clear_job(void)
@@ -8043,7 +8043,7 @@ index ef31870..e37b7b3 100644
      unsigned char header[44];
      unsigned int version;
      int i;
-@@ -311,7 +341,17 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -311,7 +341,22 @@ int savestates_load_m64p(struct device* dev, const void *data)
  
      /* Read the rest of the savestate */
      savestateSize = 16788244;
@@ -8054,6 +8054,11 @@ index ef31870..e37b7b3 100644
 +    savestateSize -= RDRAM_MAX_SIZE + 2 * 0x100000 * sizeof(uint32_t);
 +    savestateData = curr = (unsigned char *)data + 44;
 +#define memcpy_state(dst, src, n) ((void)0)
++#elif defined(CTR64_RA)
++    /* ctr64 RetroArch core: RetroArch's 16 MB state buffer and a 16 MB copy of it do not both fit
++     * the 3DS heap. The state is parsed in place from RetroArch's buffer. */
++    savestateData = curr = (unsigned char *)data + 44;
++#define memcpy_state(dst, src, n) ((void)0)
 +#else
      savestateData = curr = (unsigned char *)malloc(savestateSize);
 +#define memcpy_state(dst, src, n) memcpy(dst, src, n)
@@ -8061,7 +8066,7 @@ index ef31870..e37b7b3 100644
      if (savestateData == NULL)
      {
          main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Insufficient memory to load state.");
-@@ -340,7 +380,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -340,7 +385,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -8070,7 +8075,7 @@ index ef31870..e37b7b3 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
  #endif
      }
-@@ -360,7 +400,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -360,7 +405,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -8079,7 +8084,7 @@ index ef31870..e37b7b3 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
          memcpy(using_tlb_data, data + 44 + savestateSize + sizeof(queue), sizeof(using_tlb_data));
  #endif
-@@ -382,7 +422,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -382,7 +427,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -8088,7 +8093,7 @@ index ef31870..e37b7b3 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
          memcpy(using_tlb_data, data + 44 + savestateSize + sizeof(queue), sizeof(using_tlb_data));
          memcpy(data_0001_0200, data + 44 + savestateSize + sizeof(queue) + sizeof(using_tlb_data), sizeof(data_0001_0200));
-@@ -513,7 +553,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -513,7 +558,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
      dev->dp.dps_regs[DPS_BUFTEST_ADDR_REG] = GETDATA(curr, uint32_t);
      dev->dp.dps_regs[DPS_BUFTEST_DATA_REG] = GETDATA(curr, uint32_t);
  
@@ -8097,7 +8102,7 @@ index ef31870..e37b7b3 100644
      COPYARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
      COPYARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
  
-@@ -522,8 +562,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -522,8 +567,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
      /* by default, reset flashram state here and load it later if available */
      poweron_flashram(&dev->cart.flashram);
  
@@ -8108,18 +8113,18 @@ index ef31870..e37b7b3 100644
  
      *r4300_llbit(&dev->r4300) = GETDATA(curr, uint32_t);
      COPYARRAY(r4300_regs(&dev->r4300), curr, int64_t, 32);
-@@ -1048,7 +1088,10 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -1048,7 +1093,10 @@ int savestates_load_m64p(struct device* dev, const void *data)
  
      *r4300_cp0_last_addr(&dev->r4300.cp0) = *r4300_pc(&dev->r4300);
  
-+#if !(defined(__LIBRETRO__) && defined(__3DS__)) || defined(CTR64_RA)
++#if !(defined(__LIBRETRO__) && defined(__3DS__))
      free(savestateData);
 +#endif
 +#undef memcpy_state
  
  #ifndef __LIBRETRO__
      main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
-@@ -1645,6 +1688,10 @@ int savestates_save_m64p(const struct device* dev, char *filepath)
+@@ -1645,6 +1693,10 @@ int savestates_save_m64p(const struct device* dev, char *filepath)
  int savestates_save_m64p(const struct device* dev, void *data)
  #endif
  {
@@ -8130,20 +8135,23 @@ index ef31870..e37b7b3 100644
      unsigned char outbuf[4];
      int i;
  
-@@ -1676,7 +1723,12 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1676,7 +1728,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
  
      // Allocate memory for the save state data
      save->size = 16788288 + sizeof(queue) + 4 + 4096;
 +#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +    save->data = curr = malloc(save->size - CTR64_BIG_BYTES);
 +    ctr64_put_mark = curr;
++#elif defined(CTR64_RA)
++    /* ctr64 RetroArch core: written straight into RetroArch's buffer (no second 16 MB) */
++    save->data = curr = (char *)data;
 +#else
      save->data = curr = malloc(save->size);
 +#endif
      if (save->data == NULL)
      {
          free(save->filepath);
-@@ -1686,7 +1738,11 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1686,7 +1746,11 @@ int savestates_save_m64p(const struct device* dev, void *data)
          return 0;
      }
  
@@ -8155,7 +8163,7 @@ index ef31870..e37b7b3 100644
  
      // Write the save state data to memory
      PUTARRAY(savestate_magic, curr, unsigned char, 8);
-@@ -1839,15 +1895,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1839,15 +1903,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
      PUTDATA(curr, uint32_t, dev->dp.dps_regs[DPS_BUFTEST_ADDR_REG]);
      PUTDATA(curr, uint32_t, dev->dp.dps_regs[DPS_BUFTEST_DATA_REG]);
  
@@ -8174,7 +8182,7 @@ index ef31870..e37b7b3 100644
  
      /* OK to cast away const qualifier */
      PUTDATA(curr, uint32_t, *r4300_llbit((struct r4300_core*)&dev->r4300));
-@@ -2045,6 +2101,13 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -2045,6 +2109,18 @@ int savestates_save_m64p(const struct device* dev, void *data)
      PUTDATA(curr, uint64_t, *r4300_cp0_latch((struct cp0*)&dev->r4300.cp0));
      PUTDATA(curr, uint64_t, *r4300_cp2_latch((struct cp2*)&dev->r4300.cp2));
  
@@ -8183,6 +8191,11 @@ index ef31870..e37b7b3 100644
 +    ctr64_state_put(ctr64_put_mark, (char *)save->data + (save->size - CTR64_BIG_BYTES) - ctr64_put_mark);
 +    free(save->data);
 +    free(save);
++    return 1;
++#endif
++#if defined(CTR64_RA)
++    free(save);
++    StateChanged(M64CORE_STATE_SAVECOMPLETE, 1);
 +    return 1;
 +#endif
      init_work(&save->work, savestates_save_m64p_work);
