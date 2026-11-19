@@ -7543,6 +7543,42 @@ index 99767bc..4a71403 100644
      if (!sp->rsp_task_locked)
      {
          sp->regs[SP_STATUS_REG] |=
+diff --git a/mupen64plus-core/src/device/rcp/vi/vi_controller.c b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+index e3b035d..c483ea4 100644
+--- a/mupen64plus-core/src/device/rcp/vi/vi_controller.c
++++ b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+@@ -100,7 +100,31 @@ void read_vi_regs(void* opaque, uint32_t address, uint32_t* value)
+         uint32_t* next_vi = get_event(&vi->mi->r4300->cp0.q, VI_INT);
+         if (next_vi != NULL) {
+             cp0_update_count(vi->mi->r4300);
++#ifdef __3DS__
++            /* ctr64: games that wait for a scanline read this register in a loop, and the ARM11
++             * has no divide instruction. Multiply by a cached reciprocal and correct the
++             * estimate: exactly the same quotient as the division. */
++            {
++                static uint32_t recip_d, recip_m;
++                const uint32_t n = vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG]);
++                const uint32_t d = vi->count_per_scanline;
++                if (d < 2) {
++                    vi->regs[VI_CURRENT_REG] = n / d;
++                } else {
++                    uint32_t q;
++                    if (d != recip_d) {
++                        recip_d = d;
++                        recip_m = (uint32_t)(0x100000000ULL / d);
++                    }
++                    q = (uint32_t)(((uint64_t)n * recip_m) >> 32); /* true quotient or one less */
++                    if (n - q * d >= d)
++                        ++q;
++                    vi->regs[VI_CURRENT_REG] = q;
++                }
++            }
++#else
+             vi->regs[VI_CURRENT_REG] = (vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG])) / vi->count_per_scanline;
++#endif
+ 
+             /* wrap around VI_CURRENT_REG if needed */
+             if (vi->regs[VI_CURRENT_REG] >= vi->regs[VI_V_SYNC_REG])
 diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
 index 6a90cf0..3e2f1f0 100644
 --- a/mupen64plus-core/src/main/rom.c
