@@ -2831,7 +2831,7 @@ index 15a490f..a085ffa 100644
     /* Create or recreate converter if sample rate changed */
     if (!audio_converter || converter_input_rate != (unsigned)GameFreq)
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 4a9f129..532d5f2 100644
+index 4a9f129..9e7b80b 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -413,7 +413,9 @@ static bool emu_step_load_data()
@@ -2946,7 +2946,19 @@ index 4a9f129..532d5f2 100644
      }
  
      m64p_error ret = CoreStartup(FRONTEND_API_VERSION, ".", ".", NULL, n64DebugCallback, 0, n64StateCallback);
-@@ -1982,12 +2034,35 @@ bool retro_load_game(const struct retro_game_info *game)
+@@ -733,7 +785,11 @@ void retro_init(void)
+         log_cb(RETRO_LOG_ERROR, CORE_NAME ": failed to initialize core (err=%i)\n", ret);
+ }
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_deinit(void)
++#else
+ void retro_deinit(void)
++#endif
+ {
+     // Prevent yield to game_thread on unsuccessful context request
+     if(load_game_successful)
+@@ -1982,12 +2038,35 @@ bool retro_load_game(const struct retro_game_info *game)
      }
  #endif
  
@@ -2982,7 +2994,7 @@ index 4a9f129..532d5f2 100644
  
      if(current_rdp_type == RDP_PLUGIN_GLIDEN64 || current_rdp_type == RDP_PLUGIN_PARALLEL)
      {
-@@ -2003,6 +2078,14 @@ bool retro_load_game(const struct retro_game_info *game)
+@@ -2003,11 +2082,23 @@ bool retro_load_game(const struct retro_game_info *game)
      }
      
      load_game_successful = true;
@@ -2997,7 +3009,16 @@ index 4a9f129..532d5f2 100644
  
      return true;
  }
-@@ -2042,8 +2125,15 @@ void retro_unload_game(void)
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_unload_game(void)
++#else
+ void retro_unload_game(void)
++#endif
+ {
+     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer)
+     {
+@@ -2042,8 +2133,15 @@ void retro_unload_game(void)
      retro_savestate_complete = false;
  }
  
@@ -3013,7 +3034,7 @@ index 4a9f129..532d5f2 100644
      libretro_swap_buffer = false;
      static bool updated = false;
  
-@@ -2071,6 +2161,18 @@ void retro_run (void)
+@@ -2071,6 +2169,18 @@ void retro_run (void)
         glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
      }
      
@@ -3032,6 +3053,87 @@ index 4a9f129..532d5f2 100644
      if (libretro_swap_buffer)
      {
         if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
+@@ -2100,7 +2210,11 @@ void retro_run (void)
+     }
+ }
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_reset (void)
++#else
+ void retro_reset (void)
++#endif
+ {
+     CoreDoCommand(M64CMD_RESET, 0, (void*)0);
+ }
+@@ -2135,7 +2249,11 @@ size_t retro_serialize_size (void)
+     return 16788288 + 1024 + 4 + 4096;
+ }
+ 
++#if defined(CTR64_RA)
++static bool ctr64_wrapped_retro_serialize(void *data, size_t size)
++#else
+ bool retro_serialize(void *data, size_t size)
++#endif
+ {
+    if (initializing)
+       return false;
+@@ -2168,7 +2286,11 @@ bool retro_serialize(void *data, size_t size)
+    return !!retro_savestate_result;
+ }
+ 
++#if defined(CTR64_RA)
++static bool ctr64_wrapped_retro_unserialize(const void *data, size_t size)
++#else
+ bool retro_unserialize(const void *data, size_t size)
++#endif
+ {
+    if (initializing)
+       return false;
+@@ -2314,3 +2436,44 @@ void event_set_gameshark(int active)
+     // notify front-end application that gameshark button state has changed
+     StateChanged(M64CORE_INPUT_GAMESHARK, GamesharkActive);
+ }
++
++#if defined(CTR64_RA)
++/* ctr64 RetroArch core: these run the emulator (and with it the graphics plugin) outside
++ * retro_run, so the core takes the GPU for them as retro_run does (ra/ra_glue.c) */
++extern void ctr64_ra_gpu_begin(void);
++extern void ctr64_ra_gpu_end(void);
++bool retro_serialize(void *data, size_t size)
++{
++    bool ok;
++    ctr64_ra_gpu_begin();
++    ok = ctr64_wrapped_retro_serialize(data, size);
++    ctr64_ra_gpu_end();
++    return ok;
++}
++bool retro_unserialize(const void *data, size_t size)
++{
++    bool ok;
++    ctr64_ra_gpu_begin();
++    ok = ctr64_wrapped_retro_unserialize(data, size);
++    ctr64_ra_gpu_end();
++    return ok;
++}
++void retro_unload_game(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_unload_game();
++    ctr64_ra_gpu_end();
++}
++void retro_reset(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_reset();
++    ctr64_ra_gpu_end();
++}
++void retro_deinit(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_deinit();
++    ctr64_ra_gpu_end();
++}
++#endif
 diff --git a/mupen64plus-core/src/api/callbacks.c b/mupen64plus-core/src/api/callbacks.c
 index 0a3c49b..b167959 100644
 --- a/mupen64plus-core/src/api/callbacks.c

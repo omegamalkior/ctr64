@@ -117,9 +117,16 @@ static void run(Kind kind)
 
 unsigned ctr64_gfx_worker_ticks[3]; /* worker time: [0] idle, [1] display lists, [2] other calls */
 
+#if defined(CTR64_RA)
+void *ctr64_gfx_worker_tls; /* RetroArch core: identifies the worker thread (ra/ra_glue.c) */
+#endif
+
 static void worker(void *arg)
 {
     (void)arg;
+#if defined(CTR64_RA)
+    ctr64_gfx_worker_tls = getThreadLocalStorage();
+#endif
     for (;;) {
         LightLock_Lock(&g_lock);
         const u64 t_idle = svcGetSystemTick();

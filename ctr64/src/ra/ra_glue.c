@@ -10,8 +10,8 @@
  *    which retro_run hands to RetroArch.
  *  - the GPU: RetroArch draws with libctru's command buffer globals and submits transfers itself.
  *    The core's command buffer state is swapped in for retro_run and out again afterwards, and the
- *    frame is finished on the GPU before RetroArch gets it. GLideN64 runs on the emulation thread
- *    (no graphics thread), so the GPU is only touched inside retro_run.
+ *    frame is finished on the GPU before RetroArch gets it. GLideN64 runs on its own thread as
+ *    in the app; it is parked at a GPU gate while RetroArch has the GPU (see the gates below).
  *  - audio: the game's samples at its own rate, resampled (linear) to 44.1 kHz for RetroArch.
  *  - ROMs: read here (need_fullpath) into a buffer the core adopts; ROMs over 16 MB on an Old 3DS
  *    are streamed from the SD card (rom_stream.c), as in the app.
@@ -109,6 +109,117 @@ static void gpu_leave(void)
     pica_ra_bind(false);
 }
 
+/* ---- the graphics thread and RetroArch's use of the GPU ------------------------------------ */
+/* GLideN64 runs on its own thread as in the app (gfx_async.c) and keeps working on a display
+ * list across retro_run calls. RetroArch uses the GPU between them, so the thread does its GPU
+ * work inside gates (CTR64_GPU_SCOPE in gfx/pica_ContextImpl.cpp):
+ *  - at the end of retro_run the emulation thread asks for a park and waits until the graphics
+ *    thread is outside a gate (at most one draw or upload away). It then closes the PICA frame
+ *    in progress (pica_ra_park), waits for the GPU and hands the GPU to RetroArch;
+ *  - a parked graphics thread goes on with CPU-only work (vertices, clipping) and stops at its
+ *    next gate until the next retro_run begins. Its first GPU call then starts a new PICA frame,
+ *    which sets all GPU state again. */
+extern void *ctr64_gfx_worker_tls; /* gfx_async.c */
+void pica_ra_park(void);           /* pica.c */
+static LightLock g_gate_lock;
+static CondVar g_gate_cv;
+static bool g_gate_init, g_park_req = true; /* parked until the first retro_run */
+static volatile bool g_gate_inside;
+static int g_gate_depth;          /* graphics thread only */
+static bool g_gpu_owned;          /* emulation thread: between gpu_enter and gpu_leave */
+static unsigned g_gate_parks, g_gate_ungated;
+static u64 g_gate_wait_ticks;
+static int g_parktest;            /* dev aid parktest.txt: the graphics thread ends the PICA frame every N gates */
+
+static void gate_setup(void)
+{
+    if (!g_gate_init) {
+        LightLock_Init(&g_gate_lock);
+        CondVar_Init(&g_gate_cv);
+        g_gate_init = true;
+    }
+}
+
+void ctr64_gpu_gate_enter(void)
+{
+    if (!ctr64_gfx_worker_tls || getThreadLocalStorage() != ctr64_gfx_worker_tls)
+        return; /* the emulation thread: inside retro_run, the GPU is the core's */
+    if (g_gate_depth++ > 0)
+        return;
+    LightLock_Lock(&g_gate_lock);
+    if (g_park_req) {
+        const u64 t0 = svcGetSystemTick();
+        g_gate_parks++;
+        while (g_park_req)
+            CondVar_Wait(&g_gate_cv, &g_gate_lock);
+        g_gate_wait_ticks += svcGetSystemTick() - t0;
+    }
+    g_gate_inside = true;
+    LightLock_Unlock(&g_gate_lock);
+    if (g_parktest > 0) {
+        static int n;
+        if (++n >= g_parktest) {
+            n = 0;
+            pica_ra_park();
+        }
+    }
+}
+
+void ctr64_gpu_gate_leave(void)
+{
+    if (!ctr64_gfx_worker_tls || getThreadLocalStorage() != ctr64_gfx_worker_tls)
+        return;
+    if (--g_gate_depth > 0)
+        return;
+    LightLock_Lock(&g_gate_lock);
+    g_gate_inside = false;
+    if (g_park_req)
+        CondVar_Broadcast(&g_gate_cv);
+    LightLock_Unlock(&g_gate_lock);
+}
+
+/* development check: GPU work of the graphics thread outside a gate */
+void ctr64_gpu_gate_check(const char *where)
+{
+    if (ctr64_gfx_worker_tls && getThreadLocalStorage() == ctr64_gfx_worker_tls && g_gate_depth == 0 &&
+        g_gate_ungated++ < 5)
+        logf_("UNGATED GPU use: %s (%s)", where, ctr64_crumb ? ctr64_crumb : "?");
+}
+
+/* the core takes the GPU (retro_run and the other entry points that run the emulator) */
+static void gpu_scope_begin(void)
+{
+    gate_setup();
+    if (g_gpu_owned)
+        return;
+    gpu_enter();
+    g_gpu_owned = true;
+    LightLock_Lock(&g_gate_lock);
+    g_park_req = false;
+    CondVar_Broadcast(&g_gate_cv);
+    LightLock_Unlock(&g_gate_lock);
+}
+
+/* ... and gives it back with nothing of its own in flight */
+static void gpu_scope_end(void)
+{
+    if (!g_gpu_owned)
+        return;
+    LightLock_Lock(&g_gate_lock);
+    g_park_req = true;
+    while (g_gate_inside)
+        CondVar_Wait(&g_gate_cv, &g_gate_lock);
+    LightLock_Unlock(&g_gate_lock);
+    pica_ra_park();
+    pica_wait_idle();
+    gpu_leave();
+    g_gpu_owned = false;
+}
+
+/* libretro.c: around save states, reset and unloading, which run the emulator outside retro_run */
+void ctr64_ra_gpu_begin(void) { gpu_scope_begin(); }
+void ctr64_ra_gpu_end(void) { gpu_scope_end(); }
+
 /* ---- core options the 3DS needs (the ctr64 app's k_overrides, core_host.c) -------------- */
 static const struct { const char *key, *value; } k_forced[] = {
     {"mupen64plus-cpucore", "dynamic_recompiler"},
@@ -157,6 +268,7 @@ static u16 *g_out[2];
 static u32 g_out_bytes;
 static int g_out_cur;
 static bool g_frame_ready;
+static unsigned g_presents, g_dump_from;
 static u64 g_frame_fence;
 static const void *g_frame;
 static unsigned g_fw = 320, g_fh = 240;
@@ -196,6 +308,20 @@ void video_present(void)
             g_fh = g_src.h;
             g_fpitch = (size_t)g_src.tw * 2;
             g_frame_ready = true;
+            g_presents++;
+            if (g_dump_from && g_presents >= g_dump_from && g_presents < g_dump_from + 4) {
+                /* dev aid ra_dump.txt (a number N): images N..N+3 as ra_dump_<n>.raw (RGB565) */
+                char name[64];
+                pica_wait_fence(g_frame_fence);
+                pica_cache_invalidate(dst, g_out_bytes);
+                snprintf(name, sizeof(name), DATA_DIR "/ra_dump_%u.raw", g_presents);
+                FILE *o = fopen(name, "wb");
+                if (o) {
+                    for (unsigned y = 0; y < g_fh; y++)
+                        fwrite((const u8 *)g_frame + y * g_fpitch, 2, g_fw, o);
+                    fclose(o);
+                }
+            }
         }
         g_src.tex = NULL;
     }
@@ -239,12 +365,27 @@ static bool video_start(void)
 }
 
 /* ---- ROM ------------------------------------------------------------------------------------ */
+static bool dev_file_early(const char *name)
+{
+    char path[64];
+    snprintf(path, sizeof(path), DATA_DIR "/%s", name);
+    FILE *f = fopen(path, "r");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
 void *ctr64_ra_load_rom(const char *path, size_t *size_out)
 {
     settings_defaults(&g_settings);
-    /* GLideN64 on the emulation thread: the GPU is only used inside retro_run. (Its own thread, as
-     * in the app, was measured no faster here: it has to be drained at the end of every retro_run.) */
-    g_settings.threaded_video = false;
+    /* GLideN64 on its own thread, as in the app (parked while RetroArch uses the GPU, see the
+     * gates above). Dev switch nothread.txt: on the emulation thread instead. */
+    g_settings.threaded_video = !dev_file_early("nothread.txt");
+    {
+        extern volatile bool ctr64_speed_behind; /* frameskip.c: no speed limiter here, so a display
+                                                  * list's RDP is "done" when the thread is (gfx_async.c) */
+        ctr64_speed_behind = true;
+    }
     g_settings.threaded_audio = false;
     g_settings.frameskip = 0;          /* RetroArch has its own frame skipping */
     g_settings.speed_limit = false;    /* RetroArch paces the frames */
@@ -322,19 +463,36 @@ static bool dev_file(const char *name)
     return f != NULL;
 }
 
-static bool g_stats_on, g_dump_on;
+static bool g_stats_on, g_dump_on, g_statetest;
 
 bool ctr64_ra_after_load(void)
 {
     /* the core starts the emulator (and GLideN64) in its context reset */
-    gpu_enter();
+    gpu_scope_begin();
     if (ctr64_core_context_reset)
         ctr64_core_context_reset();
-    gpu_leave();
+    gpu_scope_end();
     logf_("loaded: linear free %u KB, vram free %u KB", (unsigned)linearSpaceFree() / 1024,
           (unsigned)vramSpaceFree() / 1024);
     g_stats_on = dev_file("stats.txt");  /* stats.log: one line a second */
+    {   /* parktest.txt (a number N): the graphics thread closes the PICA frame every N gates */
+        FILE *pt = fopen(DATA_DIR "/parktest.txt", "r");
+        if (pt) {
+            if (fscanf(pt, "%d", &g_parktest) != 1)
+                g_parktest = 0;
+            fclose(pt);
+        }
+    }
     g_dump_on = dev_file("ra_dump.txt"); /* ra_dump.raw: one RGB565 image after run 200 */
+    g_statetest = dev_file("statetest.txt");
+    if (g_dump_on) {
+        FILE *df = fopen(DATA_DIR "/ra_dump.txt", "r");
+        if (df) {
+            if (fscanf(df, "%u", &g_dump_from) != 1 || g_dump_from < 2)
+                g_dump_from = 0;
+            fclose(df);
+        }
+    }
     if (dev_file("watchdog.txt")) {
         s32 prio = 0x30;
         svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -348,17 +506,17 @@ void ctr64_ra_run_begin(void)
 {
     g_run_t0 = svcGetSystemTick();
     g_in_run = true;
-    gpu_enter();
-    g_frame_ready = false;
+    gpu_scope_begin();
 }
 
+static bool g_stat_new_frame;
 static void stats_tick(void)
 {
     /* "t <s> fps <retro_runs/s> emu <ms per retro_run> images <new images/s>" */
     const u64 now = svcGetSystemTick();
     g_run_ticks += now - g_run_t0;
     g_stat_runs++;
-    g_stat_frames += g_frame_ready;
+    g_stat_frames += g_stat_new_frame;
     if (!g_stat_t0) {
         g_stat_t0 = now;
         return;
@@ -369,9 +527,12 @@ static void stats_tick(void)
     if (!g_stats)
         g_stats = fopen(DATA_DIR "/stats.log", "w");
     if (g_stats) {
-        fprintf(g_stats, "t %u fps %.1f emu %.2f images %.1f gpuwait %.2f\n", ++g_stat_sec, g_stat_runs / wall,
-                (double)g_run_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_stat_frames / wall,
-                (double)g_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs);
+        fprintf(g_stats, "t %u fps %.1f emu %.2f images %.1f gpuwait %.2f parks %u parked %.2f\n", ++g_stat_sec,
+                g_stat_runs / wall, (double)g_run_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_stat_frames / wall,
+                (double)g_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_gate_parks,
+                (double)g_gate_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs);
+        g_gate_parks = 0;
+        g_gate_wait_ticks = 0;
         g_wait_ticks = 0;
         fflush(g_stats);
     }
@@ -385,24 +546,28 @@ bool ctr64_ra_run_end(const void **frame, unsigned *w, unsigned *h, size_t *pitc
     /* everything the core queued is done before RetroArch touches the GPU (it copies the frame
      * with the GPU right after; see ctr_core_gpu_exclusive) */
     (void)g_frame_fence;
-    extern void ctr64_gfx_drain(void);
     const u64 tw = svcGetSystemTick();
-    ctr64_gfx_drain(); /* the graphics thread, if one runs */
-    pica_wait_idle();
+    if (!g_settings.threaded_video) {
+        extern void ctr64_gfx_drain(void);
+        ctr64_gfx_drain();
+    }
+    gpu_scope_end(); /* the graphics thread is parked, the GPU idle: the newest image is complete */
     g_wait_ticks += svcGetSystemTick() - tw;
-    gpu_leave();
+    const bool frame_ready = g_frame_ready;
+    g_frame_ready = false;
     g_runs++;
     g_runs_seen = g_runs;
     g_in_run = false;
-    if (g_frame_ready)
+    if (frame_ready)
         g_frames_out++;
     if (g_runs <= 3)
         logf_("run %u: %u images, %ux%u; linear free %u KB", g_runs, g_frames_out, g_fw, g_fh,
               (unsigned)linearSpaceFree() / 1024);
+    g_stat_new_frame = frame_ready;
     if (g_stats_on)
         stats_tick();
     static bool dumped;
-    if (g_dump_on && g_frame_ready && g_runs >= 200 && !dumped) {
+    if (g_dump_on && frame_ready && g_runs >= 200 && !dumped) {
         dumped = true;
         pica_cache_invalidate(g_out[g_out_cur], g_out_bytes);
         FILE *o = fopen(DATA_DIR "/ra_dump.raw", "wb");
@@ -412,11 +577,30 @@ bool ctr64_ra_run_end(const void **frame, unsigned *w, unsigned *h, size_t *pitc
             fclose(o);
         }
     }
+    if (g_statetest && (g_runs == 400 || g_runs == 700 || g_runs == 720)) {
+        /* dev aid statetest.txt: save a state at run 400, load it at run 700, reset at run 720 */
+        extern size_t retro_serialize_size(void);
+        extern bool retro_serialize(void *data, size_t size);
+        extern bool retro_unserialize(const void *data, size_t size);
+        extern void retro_reset(void);
+        static void *st;
+        static size_t st_size;
+        if (g_runs == 400) {
+            st_size = retro_serialize_size();
+            st = malloc(st_size);
+            logf_("statetest: save %s", st && retro_serialize(st, st_size) ? "ok" : "FAILED");
+        } else if (g_runs == 700) {
+            logf_("statetest: load %s", st && retro_unserialize(st, st_size) ? "ok" : "FAILED");
+        } else {
+            retro_reset();
+            logf_("statetest: reset");
+        }
+    }
     *w = g_fw;
     *h = g_fh;
     *pitch = g_fpitch;
-    *frame = g_frame_ready ? g_frame : NULL;
-    return g_frame_ready;
+    *frame = frame_ready ? g_frame : NULL;
+    return frame_ready;
 }
 
 /* ---- audio: the game's rate -> 44.1 kHz (linear interpolation, 16.16 fixed point) ---------- */
