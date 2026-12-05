@@ -34,6 +34,13 @@ static CondVar g_changed;
 static Thread g_thread;
 static bool g_running, g_quit, g_set_up;
 static volatile unsigned g_put, g_got; /* tasks queued / done */
+/* tasks taken (started) by the thread or, in wait_done, by the CPU thread itself: a task the
+ * thread has not started when the CPU would wait for it runs on the CPU thread instead (the
+ * thread shares core 2 with the video worker; Extreme-G race in Azahar: the CPU waited 4 ms
+ * of each 14 ms VI for audio tasks that core 2 had not got to yet) */
+static volatile unsigned g_taken;
+/* dev switch noaudiosteal.txt: always wait for the thread (as before) */
+static bool ctr64_audio_nosteal;
 
 
 extern unsigned ctr64_gfx_wait_ticks; /* gfx_async.c: CPU-side waiting, for the stats */
@@ -45,11 +52,14 @@ static void worker(void *arg)
     ctr64_vfp_runfast(2);
     for (;;) {
         LightLock_Lock(&g_lock);
-        while (g_got == g_put && !g_quit)
+        while (g_taken == g_put && !g_quit)
             CondVar_WaitTimeout(&g_changed, &g_lock, WAKE_RECHECK_NS);
-        LightLock_Unlock(&g_lock);
-        if (g_quit)
+        if (g_quit) {
+            LightLock_Unlock(&g_lock);
             break;
+        }
+        g_taken++;
+        LightLock_Unlock(&g_lock);
         memcpy(g_dmem, g_next_dmem, sizeof(g_dmem));
         memcpy(g_imem, g_next_imem, sizeof(g_imem));
         ctr64_hle_audio_run();
@@ -76,6 +86,12 @@ static bool start(void)
     CondVar_Init(&g_changed);
     /* Core 1 (shared with the system, up to the app's CPU time limit) keeps audio off both the
      * CPU emulation (core 0) and the video worker (core 2); core 2 if core 1 is not available. */
+    {
+        FILE *ns = fopen("sdmc:/3ds/ctr64/noaudiosteal.txt", "r");
+        ctr64_audio_nosteal = ns != NULL;
+        if (ns)
+            fclose(ns);
+    }
     g_thread = NULL;
     FILE *c2 = fopen("sdmc:/3ds/ctr64/audiocore2.txt", "r"); /* development: force core 2 */
     if (c2)
@@ -88,6 +104,8 @@ static bool start(void)
     return g_running;
 }
 
+unsigned ctr64_audio_stolen; /* tasks the CPU thread ran itself */
+
 static void wait_done(void)
 {
     if (g_got == g_put)
@@ -98,6 +116,19 @@ static void wait_done(void)
     extern volatile int ctr64_cpu_waiting;
     ctr64_cpu_waiting = 1;
     LightLock_Lock(&g_lock);
+    if (g_taken != g_put && !ctr64_audio_nosteal) {
+        /* not started yet: run it here (same HLE instance and buffers; the thread only touches
+         * them for a task it has taken, and this one is taken now) */
+        g_taken++;
+        LightLock_Unlock(&g_lock);
+        memcpy(g_dmem, g_next_dmem, sizeof(g_dmem));
+        memcpy(g_imem, g_next_imem, sizeof(g_imem));
+        ctr64_hle_audio_run();
+        LightLock_Lock(&g_lock);
+        g_got++;
+        CondVar_Broadcast(&g_changed);
+        ctr64_audio_stolen++;
+    }
     while (g_got != g_put)
         CondVar_WaitTimeout(&g_changed, &g_lock, WAKE_RECHECK_NS);
     LightLock_Unlock(&g_lock);
