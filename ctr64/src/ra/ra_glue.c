@@ -122,6 +122,9 @@ static void gpu_leave(void)
  *    which sets all GPU state again. */
 extern void *ctr64_gfx_worker_tls; /* gfx_async.c */
 void pica_ra_park(void);           /* pica.c */
+/* Waits re-check every 0.25 ms: a wakeup between cores can get lost (gfx_async.c WAKE_RECHECK_NS);
+ * a lost one here hung about 1 run in 5 on the New 3DS (2026-12-05) */
+#define GATE_RECHECK_NS 250000LL
 static LightLock g_gate_lock;
 static CondVar g_gate_cv;
 static bool g_gate_init, g_park_req = true; /* parked until the first retro_run */
@@ -152,7 +155,7 @@ void ctr64_gpu_gate_enter(void)
         const u64 t0 = svcGetSystemTick();
         g_gate_parks++;
         while (g_park_req)
-            CondVar_Wait(&g_gate_cv, &g_gate_lock);
+            CondVar_WaitTimeout(&g_gate_cv, &g_gate_lock, GATE_RECHECK_NS);
         g_gate_wait_ticks += svcGetSystemTick() - t0;
     }
     g_gate_inside = true;
@@ -209,7 +212,7 @@ static void gpu_scope_end(void)
     LightLock_Lock(&g_gate_lock);
     g_park_req = true;
     while (g_gate_inside)
-        CondVar_Wait(&g_gate_cv, &g_gate_lock);
+        CondVar_WaitTimeout(&g_gate_cv, &g_gate_lock, GATE_RECHECK_NS);
     LightLock_Unlock(&g_gate_lock);
     pica_ra_park();
     pica_wait_idle();
@@ -270,6 +273,7 @@ static u32 g_out_bytes;
 static int g_out_cur;
 static bool g_frame_ready;
 static unsigned g_presents, g_dump_from;
+static unsigned g_dump_every; /* ra_dump.txt "N M": every M-th image from N */
 static u64 g_frame_fence;
 static const void *g_frame;
 static unsigned g_fw = 320, g_fh = 240;
@@ -310,8 +314,10 @@ void video_present(void)
             g_fpitch = (size_t)g_src.tw * 2;
             g_frame_ready = true;
             g_presents++;
-            if (g_dump_from && g_presents >= g_dump_from && g_presents < g_dump_from + 4) {
-                /* dev aid ra_dump.txt (a number N): images N..N+3 as ra_dump_<n>.raw (RGB565) */
+            if (g_dump_from && g_presents >= g_dump_from &&
+                (g_dump_every ? (g_presents - g_dump_from) % g_dump_every == 0 : g_presents < g_dump_from + 4)) {
+                /* dev aid ra_dump.txt (a number N): images N..N+3 as ra_dump_<n>.raw (RGB565);
+                 * "N M": image N and every M-th after it */
                 char name[64];
                 pica_wait_fence(g_frame_fence);
                 pica_cache_invalidate(dst, g_out_bytes);
@@ -436,6 +442,8 @@ void *ctr64_ra_load_rom(const char *path, size_t *size_out)
 
 extern retro_hw_context_reset_t ctr64_core_context_reset; /* core_compat/glsm_ctr.c */
 
+extern const char *volatile ctr64_gcrumb;
+extern void *volatile ctr64_gret[2];
 /* stall watchdog (development aid): logs ctr64's breadcrumb when retro_run stops returning */
 static volatile unsigned g_runs_seen;
 static volatile bool g_in_run;
@@ -447,7 +455,9 @@ static void watchdog(void *arg)
         svcSleepThread(1000000000LL);
         if (g_runs_seen == last && g_in_run) {
             if (++stuck <= 3)
-                logf_("stall %us in run %u at: %s", stuck, last, ctr64_crumb ? ctr64_crumb : "?");
+                logf_("stall %us in run %u at: %s | worker: %s ret %p %p | park_req %d inside %d depth %d owned %d",
+                      stuck, last, ctr64_crumb ? ctr64_crumb : "?", ctr64_gcrumb ? ctr64_gcrumb : "?", ctr64_gret[0],
+                      ctr64_gret[1], g_park_req, g_gate_inside, g_gate_depth, g_gpu_owned);
         } else
             stuck = 0;
         last = g_runs_seen;
@@ -489,7 +499,7 @@ bool ctr64_ra_after_load(void)
     if (g_dump_on) {
         FILE *df = fopen(DATA_DIR "/ra_dump.txt", "r");
         if (df) {
-            if (fscanf(df, "%u", &g_dump_from) != 1 || g_dump_from < 2)
+            if (fscanf(df, "%u %u", &g_dump_from, &g_dump_every) < 1 || g_dump_from < 2)
                 g_dump_from = 0;
             fclose(df);
         }
