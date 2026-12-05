@@ -41,6 +41,7 @@ unsigned long long ctr64_prof_audio_wait_ticks;
 int ctr64_prof_on;
 int ctr64_profiler;
 const char *volatile ctr64_crumb;
+extern const char *volatile ctr64_gcrumb;
 unsigned long long ctr64_ticks(void) { return svcGetSystemTick(); }
 int ctr64_aa_ready(void) { return 0; } /* no anti-aliasing reserve (RetroArch owns the memory) */
 void *ctr64_xlinear_alloc(u32 size, u32 align) { (void)size; (void)align; return NULL; }
@@ -127,6 +128,13 @@ void pica_ra_park(void);           /* pica.c */
 #define GATE_RECHECK_NS 250000LL
 static LightLock g_gate_lock;
 static CondVar g_gate_cv;
+static unsigned g_gate_signals, g_gate_lost; /* broadcasts; timeouts that slept through one */
+static void gate_wait(void)
+{
+    const unsigned sig = g_gate_signals;
+    if (CondVar_WaitTimeout(&g_gate_cv, &g_gate_lock, GATE_RECHECK_NS) != 0 && g_gate_signals != sig)
+        g_gate_lost++;
+}
 static bool g_gate_init, g_park_req = true; /* parked until the first retro_run */
 static volatile bool g_gate_inside;
 static int g_gate_depth;          /* graphics thread only */
@@ -155,7 +163,7 @@ void ctr64_gpu_gate_enter(void)
         const u64 t0 = svcGetSystemTick();
         g_gate_parks++;
         while (g_park_req)
-            CondVar_WaitTimeout(&g_gate_cv, &g_gate_lock, GATE_RECHECK_NS);
+            gate_wait();
         g_gate_wait_ticks += svcGetSystemTick() - t0;
     }
     g_gate_inside = true;
@@ -178,7 +186,7 @@ void ctr64_gpu_gate_leave(void)
     LightLock_Lock(&g_gate_lock);
     g_gate_inside = false;
     if (g_park_req)
-        CondVar_Broadcast(&g_gate_cv);
+        { g_gate_signals++; CondVar_Broadcast(&g_gate_cv); }
     LightLock_Unlock(&g_gate_lock);
 }
 
@@ -200,7 +208,7 @@ static void gpu_scope_begin(void)
     g_gpu_owned = true;
     LightLock_Lock(&g_gate_lock);
     g_park_req = false;
-    CondVar_Broadcast(&g_gate_cv);
+    { g_gate_signals++; CondVar_Broadcast(&g_gate_cv); }
     LightLock_Unlock(&g_gate_lock);
 }
 
@@ -212,7 +220,7 @@ static void gpu_scope_end(void)
     LightLock_Lock(&g_gate_lock);
     g_park_req = true;
     while (g_gate_inside)
-        CondVar_WaitTimeout(&g_gate_cv, &g_gate_lock, GATE_RECHECK_NS);
+        gate_wait();
     LightLock_Unlock(&g_gate_lock);
     pica_ra_park();
     pica_wait_idle();
@@ -305,6 +313,7 @@ void video_present(void)
         if (g_out_bytes) {
             g_out_cur ^= 1;
             u16 *dst = g_out[g_out_cur];
+            ctr64_gcrumb = "ra: untile";
             pica_untile_rgb565_async(g_src.tex, g_src.tw, g_src.th, dst);
             g_frame_fence = pica_fence();
             /* untiled (no flip), the image's top row is row th - h, rows going down */
@@ -332,7 +341,9 @@ void video_present(void)
         }
         g_src.tex = NULL;
     }
+    ctr64_gcrumb = "ra: frame_end";
     pica_frame_end(NULL, GFX_TOP);
+    ctr64_gcrumb = "ra: presented";
 }
 
 void ctr64_ra_geometry(struct retro_game_geometry *g)
@@ -442,7 +453,6 @@ void *ctr64_ra_load_rom(const char *path, size_t *size_out)
 
 extern retro_hw_context_reset_t ctr64_core_context_reset; /* core_compat/glsm_ctr.c */
 
-extern const char *volatile ctr64_gcrumb;
 extern void *volatile ctr64_gret[2];
 /* stall watchdog (development aid): logs ctr64's breadcrumb when retro_run stops returning */
 static volatile unsigned g_runs_seen;
@@ -542,6 +552,19 @@ static void stats_tick(void)
                 g_stat_runs / wall, (double)g_run_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_stat_frames / wall,
                 (double)g_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_gate_parks,
                 (double)g_gate_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs);
+        if (g_gate_lost)
+            fprintf(g_stats, "  gate: %u lost wakeups so far\n", g_gate_lost);
+        static unsigned dumps;
+        if (g_stat_frames == 0 && g_stat_sec > 10 && dumps++ < 3) {
+            /* images stopped: what the game waits for (main.c does the same in its stall report) */
+            extern unsigned int ctr64_sp_tasks[3], ctr64_gfx_dp_forced;
+            extern void ctr64_rsp_debug(FILE *f), ctr64_audio_debug(FILE *f);
+            fprintf(g_stats, "  no image: rsp tasks gfx %u audio %u other %u, dp forced %u | main %s | worker %s\n",
+                    ctr64_sp_tasks[0], ctr64_sp_tasks[1], ctr64_sp_tasks[2], ctr64_gfx_dp_forced,
+                    ctr64_crumb ? ctr64_crumb : "?", ctr64_gcrumb ? ctr64_gcrumb : "?");
+            ctr64_rsp_debug(g_stats);
+            ctr64_audio_debug(g_stats);
+        }
         g_gate_parks = 0;
         g_gate_wait_ticks = 0;
         g_wait_ticks = 0;

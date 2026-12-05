@@ -164,11 +164,22 @@ static void wait_fence(u64 fence)
     ctr64_gcrumb = gprev;
 }
 
+/* Waits until the GX queue is idle. Re-checks every 1 ms: a wakeup between cores can get lost
+ * (gfx_async.c WAKE_RECHECK_NS); an endless wait here hung the RetroArch core (2026-12-05). */
+static void queue_wait_idle(void)
+{
+    const char *gprev = ctr64_gcrumb;
+    ctr64_gcrumb = "pica: queue idle";
+    while (!gxCmdQueueWait(&P.queue, 1000000))
+        ;
+    ctr64_gcrumb = gprev;
+}
+
 /* Drops completed entries so the fixed-size queue never overflows. Only legal when idle. */
 unsigned pica_queue_drains; /* full GX queue: waited for the GPU to finish everything (stats.log) */
 static void queue_recycle(void)
 {
-    gxCmdQueueWait(&P.queue, -1);
+    queue_wait_idle();
     LightLock_Lock(&g_present_lock);
     P.base += P.queue.numEntries; /* before Stop: stopping an idle queue clears it */
     gxCmdQueueStop(&P.queue);
@@ -617,10 +628,18 @@ bool pica_init(void)
     gxCmdQueueRun(&P.queue);
     aptHook(&P.apt_cookie, apt_hook, NULL);
     P.cur = SLOT_COUNT - 1;
+#if defined(CTR64_RA)
+    /* RetroArch core: no present thread. RetroArch owns the screens, and ctr64's GX queue is bound
+     * only inside retro_run (pica_ra_bind); a thread presenting on its own clock wrote into
+     * RetroArch's state (0.9.4 port: a video-worker crash or a stop in ~1 of 5 New 3DS runs). */
+    const bool late_present = true;
+#else
     FILE *legacy = fopen("sdmc:/3ds/ctr64/latepresent.txt", "r");
+    const bool late_present = legacy != NULL;
     if (legacy)
         fclose(legacy);
-    else {
+#endif
+    if (!late_present) {
         s32 priority = 0x30;
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         g_present_thread = threadCreate(present_worker, NULL, 8 * 1024, priority - 1, -2, false);
@@ -641,7 +660,7 @@ void pica_exit(void)
         threadFree(g_present_thread);
         g_present_thread = NULL;
     }
-    gxCmdQueueWait(&P.queue, -1);
+    queue_wait_idle();
     gxCmdQueueStop(&P.queue);
     gxCmdQueueClear(&P.queue);
     GX_BindQueue(NULL);
