@@ -1327,7 +1327,11 @@ private:
     bool m_remapViewport = false;
     bool m_noViewportRemap = false, m_loggedViewportRemap = false;
     float m_viewportMap[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+#if defined(CTR64_RA)
+    bool m_winRot = false; /* RetroArch core: RetroArch reads the 320x240 window as is (pica_untile_rgb565_async) */
+#else
     bool m_winRot = true;
+#endif
     void allocStorage(Tex &t, bool vram, bool reuse = false, bool zero = true);
     void moveToVram(u32 id, bool copy = true);
     void gtDraw(int kind);

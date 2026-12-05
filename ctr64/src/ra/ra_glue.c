@@ -31,6 +31,7 @@
 #include "pica/pica.h"
 #include "rom_stream.h"
 #include "settings.h"
+#include "video.h"
 
 #define DATA_DIR "sdmc:/3ds/ctr64"
 
@@ -637,3 +638,54 @@ void ctr64_audio_push(const int16_t *in, size_t count, unsigned rate)
     g_aprev[0] = in[(count - 1) * 2];
     g_aprev[1] = in[(count - 1) * 2 + 1];
 }
+
+
+/* ---- ctr64 0.9.4: what the standalone app's main.c, core_host.c, prof.c, vru.c and video.c
+ * provide, for the core (those files are not part of it) ---------------------------------------- */
+const char *volatile ctr64_gcrumb = "start"; /* the video worker's crumbs (main.c: crash reports) */
+void *volatile ctr64_gret[2];
+void ctr64_time_mark(const char *what) { (void)what; } /* main.c: timing.log */
+/* prof.c: the profiler's file writer; false = not taken (the caller frees the data) */
+bool prof_write_file(const char *path, void *data, unsigned size) { (void)path; (void)data; (void)size; return false; }
+void prof_files_flush(unsigned ms) { (void)ms; }
+/* main.c: VFP RunFast (flush-to-zero, default NaN, no traps) on each emulation thread */
+void ctr64_vfp_runfast(int who)
+{
+    (void)who;
+    u32 fpscr;
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    fpscr |= (1u << 24) | (1u << 25);
+    fpscr &= ~0x9F00u;
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+}
+/* main.c: the extra memory reserve of the standalone app (none here) */
+u32 ctr64_mem_reserve_left(void) { return 0; }
+const char *ctr64_mem_reserve_state(void) { return "none (RetroArch core)"; }
+bool ctr64_mem_grant_gpu(void) { return false; }
+/* core_host.c: the ROM id (header CRC1, CRC2, country), the same text as the app's */
+const char *core_host_rom_id(void)
+{
+    extern unsigned char ROM_HEADER[]; /* mupen64plus-core main/rom.c (m64p_rom_header, big-endian bytes) */
+    static char id[24];
+    const unsigned char *h = ROM_HEADER;
+    snprintf(id, sizeof(id), "%02X%02X%02X%02X%02X%02X%02X%02X-%02X", h[0x10], h[0x11], h[0x12], h[0x13], h[0x14],
+             h[0x15], h[0x16], h[0x17], h[0x3E]);
+    return id;
+}
+/* vru.c: the Voice Recognition Unit (not in the core: no VRU plugged in) */
+int ctr64_vru_port = -1;
+void ctr64_vru_clear_words(uint8_t length) { (void)length; }
+void ctr64_vru_send_word(uint16_t length, uint16_t *word, uint8_t lang) { (void)length; (void)word; (void)lang; }
+void ctr64_vru_set_mic(int state) { (void)state; }
+void ctr64_vru_read_results(uint16_t *error_flags, uint16_t *num_results, uint16_t *mic_level, uint16_t *voice_level,
+                            uint16_t *voice_length, uint16_t *matches)
+{
+    *error_flags = 0x0400; /* "voice too low", as vru.c with nothing said */
+    *num_results = *mic_level = *voice_level = *voice_length = 0;
+    for (int i = 0; i < 10; i++)
+        matches[i] = (i & 1) ? 0 : 0x7FFF;
+}
+/* video.c: the app's screen drawing (the core's image goes to RetroArch; m_winRot is off) */
+void video_draw_borders(const PicaTarget *t) { (void)t; }
+void video_draw_scanlines(const PicaTarget *t, int level) { (void)t; (void)level; }
+void video_present_target(const PicaTarget *t) { (void)t; }
