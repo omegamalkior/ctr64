@@ -304,10 +304,12 @@ static bool threaded(void)
 }
 
 volatile int ctr64_cpu_waiting; /* stall report: 10+why in wait_for, 1 in the audio wait */
+static void dlring_dump(FILE *f);
 void ctr64_gfx_debug(FILE *f)
 {
     fprintf(f, "  gfx put %u got %u dlists put %u got %u taken %u | cpu waiting %d\n", g_put, g_got,
             g_dlists_put, g_dlists_got, g_dlists_taken, ctr64_cpu_waiting);
+    dlring_dump(f);
 }
 
 /* waits until `done` (a completion counter) reaches `target` */
@@ -669,6 +671,32 @@ static bool new_ucode(void)
     return true;
 }
 
+/* DEV freeze diagnosis: the last display-list calls (path, ucode, interrupt state after) */
+static struct { unsigned vi, uc, mi, sp, pend; char path; } g_dlring[8];
+static unsigned g_dlring_n;
+static void dlring(char path)
+{
+    extern unsigned ctr64_gfx_pending; /* rsp_core.c */
+    typeof(g_dlring[0]) *e = &g_dlring[g_dlring_n++ % 8];
+    e->vi = ctr64_vi_count;
+    e->uc = g_real_dmem ? *(unsigned *)(g_real_dmem + 0xFD0) : 0;
+    e->mi = g_real[R_MI] ? *g_real[R_MI] : 0;
+    e->sp = g_real[R_SP] ? *g_real[R_SP] : 0;
+    e->pend = ctr64_gfx_pending;
+    e->path = path;
+}
+
+static void dlring_dump(FILE *f)
+{
+    fprintf(f, "  last lists (vi path ucode MI SP pending):");
+    for (unsigned i = g_dlring_n > 8 ? g_dlring_n - 8 : 0; i < g_dlring_n; i++) {
+        const typeof(g_dlring[0]) *e = &g_dlring[i % 8];
+        fprintf(f, " [%u %c %08x %x %x %u]", e->vi, e->path, e->uc, e->mi, e->sp, e->pend);
+    }
+    fprintf(f, " | ucodes %u inline game %d infloop %d nodp score %u\n", g_nucodes, ctr64_gfx_inline_game,
+            ctr64_gfx_infloop_seen, g_nodp_score);
+}
+
 static void w_process_dlist(void)
 {
     g_dl_calls++;
@@ -678,6 +706,7 @@ static void w_process_dlist(void)
         if (g_dlists_taken == g_dlists_put && !ctr64_gfx_pending) {
             ctr64_gfx_dlist_async = false;
             run_inline(C_DLIST, NULL);
+            dlring('U'); /* new microcode: inline */
             return;
         }
         g_nucodes--; /* lists in flight: the next one */
@@ -692,6 +721,7 @@ static void w_process_dlist(void)
             /* open until the worker says otherwise (the HLE set these before the call) */
             if (g_real[R_SP])
                 *g_real[R_SP] &= ~(0x200u | 0x2u | 0x1u); /* TASKDONE, BROKE, HALT */
+            dlring('S');
             return;
         }
     }
@@ -700,6 +730,7 @@ static void w_process_dlist(void)
         enqueue(C_DLIST);
     else
         run_inline(C_DLIST, NULL);
+    dlring(ctr64_gfx_dlist_async ? 'A' : 'I');
 }
 
 unsigned ctr64_vi_frames; /* VIs whose origin changed (g_slow_game) */

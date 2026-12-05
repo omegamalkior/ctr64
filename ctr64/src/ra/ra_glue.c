@@ -552,10 +552,13 @@ static void stats_tick(void)
                 g_stat_runs / wall, (double)g_run_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_stat_frames / wall,
                 (double)g_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs, g_gate_parks,
                 (double)g_gate_wait_ticks * 1000.0 / SYSCLOCK_ARM11 / g_stat_runs);
+        extern unsigned pica_queue_idle_polls; /* pica.c */
+        if (pica_queue_idle_polls)
+            fprintf(g_stats, "  pica: %u queue-idle polls so far\n", pica_queue_idle_polls);
         if (g_gate_lost)
             fprintf(g_stats, "  gate: %u lost wakeups so far\n", g_gate_lost);
         static unsigned dumps;
-        if (g_stat_frames == 0 && g_stat_sec > 10 && dumps++ < 3) {
+        if (g_stat_sec == 20 || (g_stat_frames == 0 && g_stat_sec > 10 && dumps++ < 3)) { /* t 20: a healthy baseline */
             /* images stopped: what the game waits for (main.c does the same in its stall report) */
             extern unsigned int ctr64_sp_tasks[3], ctr64_gfx_dp_forced;
             extern void ctr64_rsp_debug(FILE *f), ctr64_audio_debug(FILE *f);

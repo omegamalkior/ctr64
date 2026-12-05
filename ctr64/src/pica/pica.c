@@ -166,12 +166,13 @@ static void wait_fence(u64 fence)
 
 /* Waits until the GX queue is idle. Re-checks every 1 ms: a wakeup between cores can get lost
  * (gfx_async.c WAKE_RECHECK_NS); an endless wait here hung the RetroArch core (2026-12-05). */
+unsigned pica_queue_idle_polls; /* 1 ms polls that found the queue still busy (ra_glue.c stats) */
 static void queue_wait_idle(void)
 {
     const char *gprev = ctr64_gcrumb;
     ctr64_gcrumb = "pica: queue idle";
     while (!gxCmdQueueWait(&P.queue, 1000000))
-        ;
+        pica_queue_idle_polls++;
     ctr64_gcrumb = gprev;
 }
 
