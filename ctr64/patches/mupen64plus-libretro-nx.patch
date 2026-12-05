@@ -772,167 +772,6 @@ index 5dd846b..38e2130 100644
  }
  
  EXPORT void CALL gln64ViStatusChanged (void)
-diff --git a/GLideN64/src/Ctr64Prof.h b/GLideN64/src/Ctr64Prof.h
-new file mode 100644
-index 0000000..7c0156a
---- /dev/null
-+++ b/GLideN64/src/Ctr64Prof.h
-@@ -0,0 +1,42 @@
-+#pragma once
-+/* ctr64 profiling: inclusive time per scope, read by ctr64's stats.log (ctr64/src/main.c) */
-+#ifdef __3DS__
-+extern "C" unsigned long long svcGetSystemTick(void);
-+extern "C" unsigned long long ctr64_prof_ticks[48];
-+extern "C" unsigned int ctr64_prof_calls[48];
-+extern "C" unsigned long long ctr64_prof_total[48]; /* never reset: per-VI deltas (prof.c) */
-+extern "C" int ctr64_prof_on; /* timers on: each tick read is a kernel call, thousands per frame */
-+struct Ctr64ProfScope {
-+	int id;
-+	unsigned long long t0;
-+	unsigned weight;
-+	/* each tick read is a kernel call (~13 scopes per draw): past 240 calls in the stats window
-+	 * (main.c resets the counts every 60 VIs) only every 4th call is timed, counted 4 times */
-+	explicit Ctr64ProfScope(int _id) : id(_id), t0(0), weight(0)
-+	{
-+		if (!ctr64_prof_on)
-+			return;
-+		const unsigned c = ctr64_prof_calls[id]++;
-+		if (c < 240)
-+			weight = 1;
-+		else if ((c & 3) == 0)
-+			weight = 4;
-+		else
-+			return;
-+		t0 = svcGetSystemTick();
-+	}
-+	~Ctr64ProfScope() { end(); }
-+	void end()
-+	{
-+		if (t0) {
-+			const unsigned long long d = (svcGetSystemTick() - t0) * weight;
-+			ctr64_prof_ticks[id] += d;
-+			ctr64_prof_total[id] += d;
-+			t0 = 0;
-+		}
-+	}
-+};
-+#define CTR64_PROF(id) Ctr64ProfScope ctr64_prof_scope_(id)
-+#else
-+#define CTR64_PROF(id)
-+#endif
-diff --git a/GLideN64/src/Ctr64Words.h b/GLideN64/src/Ctr64Words.h
-new file mode 100644
-index 0000000..4205276
---- /dev/null
-+++ b/GLideN64/src/Ctr64Words.h
-@@ -0,0 +1,107 @@
-+#ifndef CTR64_WORDS_H
-+#define CTR64_WORDS_H
-+/* ctr64 (3DS, ARM11): word runs compared / filled 8 words per load/store-multiple.
-+ * Used by the frame buffer validity checks (FrameBuffer::isValid, every VI) and RDRAM fills
-+ * (FrameBufferList::fillRDRAM, every clear). Answers are the same as the plain loops:
-+ * the scans only skip groups whose words are all exactly equal; every other group is left to
-+ * the caller's exact (masked) count. */
-+
-+
-+#if defined(__3DS__) && defined(__arm__) && !defined(__thumb__)
-+/* First 8-word group at or after p (p..end, end - p a multiple of 8 words) that is not entirely
-+ * equal to v; end if all are. */
-+static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
-+{
-+	__asm__ volatile(
-+		"1:\n\t"
-+		"cmp     %[p], %[end]\n\t"
-+		"bhs     2f\n\t"
-+		"ldm     %[p], {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
-+		"teq     r4, %[v]\n\t"
-+		"teqeq   r5, %[v]\n\t"
-+		"teqeq   r6, %[v]\n\t"
-+		"teqeq   r7, %[v]\n\t"
-+		"teqeq   r8, %[v]\n\t"
-+		"teqeq   r9, %[v]\n\t"
-+		"teqeq   r10, %[v]\n\t"
-+		"teqeq   r12, %[v]\n\t"
-+		"addeq   %[p], %[p], #32\n\t"
-+		"beq     1b\n\t"
-+		"2:\n\t"
-+		: [p] "+r"(p)
-+		: [end] "r"(end), [v] "r"(v)
-+		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
-+	return p;
-+}
-+
-+/* First 4-word group at or after a (a..aend, a multiple of 4 words) where a differs from b
-+ * (b advances with a); aend if none. */
-+static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
-+{
-+	__asm__ volatile(
-+		"1:\n\t"
-+		"cmp     %[a], %[aend]\n\t"
-+		"bhs     2f\n\t"
-+		"ldm     %[a], {r4, r5, r6, r7}\n\t"
-+		"ldm     %[b], {r8, r9, r10, r12}\n\t"
-+		"teq     r4, r8\n\t"
-+		"teqeq   r5, r9\n\t"
-+		"teqeq   r6, r10\n\t"
-+		"teqeq   r7, r12\n\t"
-+		"addeq   %[a], %[a], #16\n\t"
-+		"addeq   %[b], %[b], #16\n\t"
-+		"beq     1b\n\t"
-+		"2:\n\t"
-+		: [a] "+r"(a), [b] "+r"(b)
-+		: [aend] "r"(aend)
-+		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
-+	return a;
-+}
-+
-+/* p[0..n) = v */
-+static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
-+{
-+	unsigned int *e8 = p + (n & ~7u);
-+	if (p != e8) {
-+		__asm__ volatile(
-+			"mov     r4, %[v]\n\t"
-+			"mov     r5, %[v]\n\t"
-+			"mov     r6, %[v]\n\t"
-+			"mov     r7, %[v]\n\t"
-+			"mov     r8, %[v]\n\t"
-+			"mov     r9, %[v]\n\t"
-+			"mov     r10, %[v]\n\t"
-+			"mov     r12, %[v]\n\t"
-+			"1:\n\t"
-+			"stmia   %[p]!, {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
-+			"cmp     %[p], %[e]\n\t"
-+			"blo     1b\n\t"
-+			: [p] "+r"(p)
-+			: [e] "r"(e8), [v] "r"(v)
-+			: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
-+	}
-+	for (unsigned int i = 0; i < (n & 7u); ++i)
-+		p[i] = v;
-+}
-+#else
-+static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
-+{
-+	while (p < end && p[0] == v && p[1] == v && p[2] == v && p[3] == v && p[4] == v && p[5] == v &&
-+		   p[6] == v && p[7] == v)
-+		p += 8;
-+	return p;
-+}
-+static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
-+{
-+	while (a < aend && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3])
-+		a += 4, b += 4;
-+	return a;
-+}
-+static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
-+{
-+	for (unsigned int i = 0; i < n; ++i)
-+		p[i] = v;
-+}
-+#endif
-+
-+#endif
 diff --git a/GLideN64/src/DepthBuffer.cpp b/GLideN64/src/DepthBuffer.cpp
 index 05cc8fe..47dd49d 100644
 --- a/GLideN64/src/DepthBuffer.cpp
@@ -13708,7 +13547,7 @@ index e0246bb..dd7ce5f 100644
      if (!gfx.initiateGFX(gfx_info))
          return M64ERR_PLUGIN_FAIL;
 diff --git a/mupen64plus-rsp-hle/src/alist.c b/mupen64plus-rsp-hle/src/alist.c
-index 84860e7..15e4cda 100644
+index 84860e7..578fa4e 100644
 --- a/mupen64plus-rsp-hle/src/alist.c
 +++ b/mupen64plus-rsp-hle/src/alist.c
 @@ -111,8 +111,21 @@ void alist_process(struct hle_t* hle, const acmd_callback_t abi[], unsigned int
@@ -13782,7 +13621,79 @@ index 84860e7..15e4cda 100644
      while (count != 0) {
          *alist_u8(hle, dmemo++) = *alist_u8(hle, dmemi++);
          --count;
-@@ -509,6 +556,12 @@ void alist_envmix_lin(
+@@ -309,6 +356,63 @@ void alist_envmix_exp(
+     ramps[0].step = ramps[0].target - ramps[0].value;
+     ramps[1].step = ramps[1].target - ramps[1].value;
+ 
++#if defined(__3DS__)
++    /* ctr64: the same steps without the per-sample pointer and gain arrays. Once both ramps have
++     * reached their targets (step 0: they stay there, as the exp update only runs while a step
++     * is set; the value is settled by the first ramp_step after that) the gains are fixed, and
++     * the rest is one plain mix loop. */
++    for (y = 0; y < count && (ramps[0].step != 0 || ramps[1].step != 0); y += 16) {
++        if (ramps[0].step != 0) {
++            exp_seq[0] = ((int64_t)exp_seq[0]*(int64_t)exp_rates[0]) >> 16;
++            ramps[0].step = (exp_seq[0] - ramps[0].value) >> 3;
++        }
++        if (ramps[1].step != 0) {
++            exp_seq[1] = ((int64_t)exp_seq[1]*(int64_t)exp_rates[1]) >> 16;
++            ramps[1].step = (exp_seq[1] - ramps[1].value) >> 3;
++        }
++        for (x = 0; x < 8; ++x) {
++            const int32_t l_vol = ramp_step(&ramps[0]);
++            const int32_t r_vol = ramp_step(&ramps[1]);
++            const unsigned i = ptr ^ S;
++            const int32_t src = in[i];
++            sample_mix(dl + i, src, clamp_s16((l_vol * dry + 0x4000) >> 15));
++            sample_mix(dr + i, src, clamp_s16((r_vol * dry + 0x4000) >> 15));
++            if (aux) {
++                sample_mix(wl + i, src, clamp_s16((l_vol * wet + 0x4000) >> 15));
++                sample_mix(wr + i, src, clamp_s16((r_vol * wet + 0x4000) >> 15));
++            }
++            ++ptr;
++        }
++    }
++    if (y < count) {
++        const int32_t l_vol = (int16_t)(ramps[0].value >> 16);
++        const int32_t r_vol = (int16_t)(ramps[1].value >> 16);
++        const int32_t g0 = clamp_s16((l_vol * dry + 0x4000) >> 15);
++        const int32_t g1 = clamp_s16((r_vol * dry + 0x4000) >> 15);
++        const unsigned end = ptr + (unsigned)((count - y + 15) >> 4) * 8;
++        if (aux) {
++            const int32_t g2 = clamp_s16((l_vol * wet + 0x4000) >> 15);
++            const int32_t g3 = clamp_s16((r_vol * wet + 0x4000) >> 15);
++            for (unsigned k = ptr; k < end; ++k) {
++                const unsigned i = k ^ S; /* the original order, should buffers overlap */
++                const int32_t src = in[i];
++                dl[i] = clamp_s16(dl[i] + ((src * g0) >> 15));
++                dr[i] = clamp_s16(dr[i] + ((src * g1) >> 15));
++                wl[i] = clamp_s16(wl[i] + ((src * g2) >> 15));
++                wr[i] = clamp_s16(wr[i] + ((src * g3) >> 15));
++            }
++        } else {
++            for (unsigned k = ptr; k < end; ++k) {
++                const unsigned i = k ^ S; /* the original order, should buffers overlap */
++                const int32_t src = in[i];
++                dl[i] = clamp_s16(dl[i] + ((src * g0) >> 15));
++                dr[i] = clamp_s16(dr[i] + ((src * g1) >> 15));
++            }
++        }
++        ptr = end;
++    }
++    (void)n;
++#else
+     for (y = 0; y < count; y += 16) {
+ 
+         if (ramps[0].step != 0)
+@@ -343,6 +447,7 @@ void alist_envmix_exp(
+             ++ptr;
+         }
+     }
++#endif
+ 
+     *(int16_t *)(save_buffer +  0) = wet;               /* 0-1 */
+     *(int16_t *)(save_buffer +  2) = dry;               /* 2-3 */
+@@ -509,6 +614,12 @@ void alist_envmix_lin(
      memcpy(hle->dram + address, (uint8_t *)save_buffer, 80);
  }
  
@@ -13795,7 +13706,7 @@ index 84860e7..15e4cda 100644
  void alist_envmix_nead(
          struct hle_t* hle,
          bool swap_wet_LR,
-@@ -534,6 +587,38 @@ void alist_envmix_nead(
+@@ -534,6 +645,38 @@ void alist_envmix_nead(
      if (swap_wet_LR)
          swap(&wl, &wr);
  
@@ -13834,7 +13745,7 @@ index 84860e7..15e4cda 100644
      while (count != 0) {
          size_t i;
          for(i = 0; i < 8; ++i) {
-@@ -663,6 +748,37 @@ void alist_resample(
+@@ -663,6 +806,37 @@ void alist_resample(
      else
          alist_resample_load(hle, address, ipos, &pitch_accu);
  
