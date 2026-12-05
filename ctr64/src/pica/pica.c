@@ -349,6 +349,12 @@ static struct {
 static u32 g_sub_seq;
 
 /* Closes the command list recorded so far and queues it for execution. */
+#if defined(CTR64_RA)
+void ctr64_gpu_gate_check(const char *where); /* ra/ra_glue.c */
+#else
+#define ctr64_gpu_gate_check(where) ((void)0)
+#endif
+
 static void submit_commands(void)
 {
     Slot *s = &P.slots[P.cur];
@@ -357,6 +363,7 @@ static void submit_commands(void)
 
     if (!gpuCmdBufOffset)
         return;
+    ctr64_gpu_gate_check("submit_commands");
     pica_state_flush_framebuffer();
     GPUCMD_Split(&list, &words);
 
@@ -677,6 +684,7 @@ void pica_stats_reset_vblank(void)
 
 void pica_frame_begin(void)
 {
+    ctr64_gpu_gate_check("pica_frame_begin");
     u64 now = svcGetSystemTick();
 
     if (P.tick_last_begin)
@@ -1055,6 +1063,19 @@ void pica_untile_rgb565_async(const void *src, u16 width, u16 rows, void *dst)
 void pica_ra_bind(bool on)
 {
     GX_BindQueue(on ? &P.queue : NULL);
+}
+
+/* RetroArch core: closes the frame in progress without presenting (everything built so far is
+ * submitted). The next GPU call begins a new frame and with it sets all GPU state again, so
+ * RetroArch may use the GPU in between (ra/ra_glue.c parks the graphics thread around it). */
+void pica_ra_park(void)
+{
+    if (!P.in_frame)
+        return;
+    submit_commands();
+    P.slots[P.cur].fence = queue_enqueued();
+    GPUCMD_SetBuffer(NULL, 0, 0);
+    P.in_frame = false;
 }
 #endif
 

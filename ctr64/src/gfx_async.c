@@ -156,9 +156,16 @@ static void list_rewritten(void)
     ctr64_gfx_infloop_seen = true;
     ctr64_log_line("video thread: the game reuses its display list memory early; tasks end when read from now on");
 }
+#if defined(CTR64_RA)
+void *ctr64_gfx_worker_tls; /* RetroArch core: identifies the worker thread (ra/ra_glue.c) */
+#endif
+
 static void worker(void *arg)
 {
     (void)arg;
+#if defined(CTR64_RA)
+    ctr64_gfx_worker_tls = getThreadLocalStorage();
+#endif
     extern void ctr64_vfp_runfast(int who); /* main.c: VFP RunFast, per thread */
     ctr64_vfp_runfast(1);
     for (;;) {

@@ -58,6 +58,20 @@ extern "C" {
 #include "Ctr64Prof.h"
 extern "C" {
 #include "prof.h"
+
+/* RetroArch core: GPU work is done inside these scopes, so the graphics thread can be parked
+ * between them while RetroArch uses the GPU (ra/ra_glue.c). Nothing in the ctr64 app. */
+#if defined(CTR64_RA)
+extern "C" void ctr64_gpu_gate_enter(void);
+extern "C" void ctr64_gpu_gate_leave(void);
+struct Ctr64GpuScope {
+    Ctr64GpuScope() { ctr64_gpu_gate_enter(); }
+    ~Ctr64GpuScope() { ctr64_gpu_gate_leave(); }
+};
+#define CTR64_GPU_SCOPE() Ctr64GpuScope ctr64_gpu_scope_
+#else
+#define CTR64_GPU_SCOPE() ((void)0)
+#endif
 }
 #undef u8
 #undef u16
@@ -1504,6 +1518,7 @@ void set_current_program(const CombinerProgram *p, Kind k)
 
 void ContextImplPica::init()
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: init");
     ctr64_time_mark("gfx: init");
     SlowStep slow("init", 0);
@@ -1747,6 +1762,7 @@ void ContextImplPica::init()
 
 void ContextImplPica::destroy()
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: destroy");
     pica_flush();
@@ -1806,6 +1822,7 @@ u32 ContextImplPica::isEnabled(EnableParam p)
 
 void ContextImplPica::clearColorBuffer(f32 r, f32 g, f32 b, f32 a)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: clearColorBuffer");
     if (m_drawFbo != 0) /* an N64 frame buffer, not the window GLideN64 clears at each present */
@@ -1851,6 +1868,7 @@ void ContextImplPica::clearTarget(Fbo &f, u32 rgba)
 
 void ContextImplPica::clearDepthBuffer()
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: clearDepthBuffer");
     if (skipDraw(true))
@@ -1877,6 +1895,7 @@ void ContextImplPica::clearDepthBuffer()
 
 ObjectHandle ContextImplPica::createTexture(Parameter)
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: createTexture");
     u32 id = m_nextTex++;
     m_tex[id] = Tex();
@@ -1885,6 +1904,7 @@ ObjectHandle ContextImplPica::createTexture(Parameter)
 
 void ContextImplPica::deleteTexture(ObjectHandle name)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: deleteTexture");
     u32 id = u32(name);
@@ -2357,6 +2377,7 @@ void ContextImplPica::keepInVram(Fbo &f, int use)
 
 void ContextImplPica::init2DTexture(const Context::InitTextureParams &p)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CTR64_PROF(25);
     CRUMB("gfx: init2DTexture");
@@ -2614,6 +2635,7 @@ const u32 k_orphan_max_bytes = 1024 * 1024;
 
 void ContextImplPica::update2DTexture(const Context::UpdateTextureDataParams &p)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: update2DTexture");
     ctr64_fb_copies++;
@@ -2844,6 +2866,7 @@ void ContextImplPica::update2DTexture(const Context::UpdateTextureDataParams &p)
 
 void ContextImplPica::setTextureParameters(const Context::TexParameters &p)
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: setTextureParameters");
     Tex *t = tex(u32(p.handle));
     u32 unit = u32(p.textureUnitIndex);
@@ -2878,6 +2901,7 @@ void ContextImplPica::setTextureParameters(const Context::TexParameters &p)
 
 void ContextImplPica::bindTexture(const Context::BindTextureParameters &p)
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: bindTexture");
     u32 unit = u32(p.textureUnitIndex);
     if (m_rbCount && unit < 2 && m_unit[unit] != u32(p.texture))
@@ -2890,6 +2914,7 @@ void ContextImplPica::bindTexture(const Context::BindTextureParameters &p)
 
 ObjectHandle ContextImplPica::createFramebuffer()
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: createFramebuffer");
     u32 id = m_nextFbo++;
     m_fbo[id] = Fbo();
@@ -2898,6 +2923,7 @@ ObjectHandle ContextImplPica::createFramebuffer()
 
 void ContextImplPica::deleteFramebuffer(ObjectHandle name)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: deleteFramebuffer");
     u32 id = u32(name);
@@ -2912,6 +2938,7 @@ void ContextImplPica::deleteFramebuffer(ObjectHandle name)
 
 void ContextImplPica::bindFramebuffer(BufferTargetParam target, ObjectHandle name)
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: bindFramebuffer");
     u32 id = u32(name);
     Fbo *fPtr = &m_window;
@@ -2955,6 +2982,7 @@ void ContextImplPica::rebuildFbo(Fbo &f)
 
 void ContextImplPica::addFrameBufferRenderTarget(const Context::FrameBufferRenderTarget &p)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CRUMB("gfx: addFrameBufferRenderTarget");
     /* GL's glFramebufferTexture2D path binds the frame buffer first, and GLideN64 counts on it: a
@@ -2980,6 +3008,7 @@ void ContextImplPica::addFrameBufferRenderTarget(const Context::FrameBufferRende
 
 void ContextImplPica::initRenderbuffer(const Context::InitRenderbufferParams &p)
 {
+    CTR64_GPU_SCOPE();
     CRUMB("gfx: initRenderbuffer");
     Tex *t = tex(u32(p.handle));
     if (!t)
@@ -3000,6 +3029,7 @@ void ContextImplPica::initRenderbuffer(const Context::InitRenderbufferParams &p)
 
 CombinerProgram *ContextImplPica::createCombinerProgram(Combiner &color, Combiner &alpha, const CombinerKey &key)
 {
+    CTR64_GPU_SCOPE();
     u32 inputs = 0;
     if (key.getCycleType() != G_CYC_2CYCLE) {
         inputs |= collect_inputs(alpha.stage[0], correct_first);
@@ -4944,6 +4974,7 @@ void ContextImplPica::flushRectBatch()
 
 void ContextImplPica::drawTriangles(const Context::DrawTriangleParameters &p)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     DrawTimer timer;
     /* Render-state groups, not assumed scene objects: compare models, blended
@@ -5570,6 +5601,7 @@ GVtx *ContextImplPica::applyPolyOffset(GVtx *v, u32 &count, const u16 *idx, u32 
 
 void ContextImplPica::drawRects(const Context::DrawRectParameters &p)
 {
+    CTR64_GPU_SCOPE();
     DrawTimer timer;
     CRUMB("gfx: drawRects");
     /* a fill or rectangle over the whole N64 frame buffer redraws it (frameskip.c) */
@@ -6214,6 +6246,7 @@ void ContextImplPica::redrawWindow()
 
 void ContextImplPica::present()
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     if (!m_wantPot.empty()) {
         ensureFrame();
@@ -6300,6 +6333,7 @@ void ContextImplPica::present()
  * Windows reference build whether or not this VI presented. */
 void ContextImplPica::endVI()
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     const u32 vi = ++ctr64_video_frames;
     g_swap_count = vi + 1;
@@ -6551,6 +6585,7 @@ AsyncReadback::~AsyncReadback()
 const u8 *ContextImplPica::readTextureAsync(CachedTexture *ct, s32 x0, s32 y0, u32 w, u32 h, AsyncReadback &a,
                                             std::vector<u8> &out)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CTR64_PROF(19);
     Tex *t = ct ? tex(u32(ct->name)) : nullptr;
@@ -6589,6 +6624,7 @@ const u8 *ContextImplPica::readTextureAsync(CachedTexture *ct, s32 x0, s32 y0, u
 
 const u8 *ContextImplPica::readTexture(CachedTexture *ct, s32 x0, s32 y0, u32 w, u32 h, std::vector<u8> &out)
 {
+    CTR64_GPU_SCOPE();
     flushRectBatch();
     CTR64_PROF(19);
     CRUMB("gfx: readTexture");
@@ -6769,6 +6805,7 @@ std::vector<u8> g_readback; /* shared by all PicaColorBufferReaders */
 
 const u8 *PicaColorBufferReader::readPixels(s32 x0, s32 y0, u32 width, u32 height, u32, bool sync)
 {
+    CTR64_GPU_SCOPE();
     if (!g_ctx)
         return nullptr;
     if (!sync)
