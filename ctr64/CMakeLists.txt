@@ -120,5 +120,5 @@ ctr_create_3dsx(ctr64 SMDH ctr64.smdh)
 
 # the VRU phoneme model (tools/vru) is .incbin-ed by src/vru_model.S
 set_source_files_properties(src/vru_model.S PROPERTIES
-  COMPILE_FLAGS "-I${CMAKE_CURRENT_SOURCE_DIR}/data"
+  COMPILE_FLAGS "-I${CMAKE_CURRENT_SOURCE_DIR}/data -Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/data"
   OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/vru_model.bin")
