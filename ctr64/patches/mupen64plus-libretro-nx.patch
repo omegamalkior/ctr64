@@ -5895,7 +5895,7 @@ index 8a132d4..dc048b8 100644
     getKeys = inputGetKeys_default;
     inputGetKeys_default_descriptor();
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index 4a9f129..9d772bc 100644
+index 4a9f129..8618d62 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -413,7 +413,9 @@ static bool emu_step_load_data()
@@ -5920,7 +5920,83 @@ index 4a9f129..9d772bc 100644
      game_data = NULL;
      //stop = 1;
  
-@@ -725,7 +730,13 @@ void retro_init(void)
+@@ -612,8 +617,31 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+ 	 return result;
+ }
+ 
++#if defined(CTR64_RA)
++/* ctr64 core for RetroArch: options that must keep the 3DS values (GLideN64 on the PICA
++ * backend, HLE RSP, the dynarec) are answered by the core (ra_glue.c), the rest by RetroArch */
++static retro_environment_t ctr64_ra_frontend_environ;
++extern const char *ctr64_ra_forced_option(const char *key);
++static bool ctr64_ra_environ(unsigned cmd, void *data)
++{
++    if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE && data) {
++        struct retro_variable *v = (struct retro_variable *)data;
++        const char *forced = v->key ? ctr64_ra_forced_option(v->key) : NULL;
++        if (forced) {
++            v->value = forced;
++            return true;
++        }
++    }
++    return ctr64_ra_frontend_environ(cmd, data);
++}
++#endif
++
+ void retro_set_environment(retro_environment_t cb)
+ {
++#if defined(CTR64_RA)
++    ctr64_ra_frontend_environ = cb;
++    cb = ctr64_ra_environ;
++#endif
+     environ_cb = cb;
+ 
+     static const struct retro_subsystem_memory_info memory_info_dd[] = {
+@@ -653,10 +681,18 @@ void retro_set_environment(retro_environment_t cb)
+ 
+ void retro_get_system_info(struct retro_system_info *info)
+ {
++#if defined(CTR64_RA)
++    /* ctr64 core for RetroArch 3DS: the core reads the ROM itself (it adopts or streams it) */
++    info->library_name = "ctr64";
++    info->library_version = "0.9.1 (Mupen64Plus-Next)";
++    info->valid_extensions = "n64|v64|z64|bin|u1";
++    info->need_fullpath = true;
++#else
+     info->library_name = "Mupen64Plus-Next";
+     info->library_version = "3.0" FLAVOUR_VERSION GIT_VERSION;
+     info->valid_extensions = "n64|v64|z64|bin|u1";
+     info->need_fullpath = false;
++#endif
+     info->block_extract = false;
+ }
+ 
+@@ -673,6 +709,12 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
+ #endif
+     info->timing.fps = vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
+     info->timing.sample_rate = 44100.0;
++#if defined(CTR64_RA)
++    {
++        extern void ctr64_ra_geometry(struct retro_game_geometry *g);
++        ctr64_ra_geometry(&info->geometry);
++    }
++#endif
+ }
+ 
+ unsigned retro_get_region (void)
+@@ -706,7 +748,11 @@ void retro_init(void)
+     copy_file(inifile, "mupen64plus.ini");
+ 
+     struct retro_log_callback log;
++#if defined(CTR64_RA)
++    unsigned colorMode = RETRO_PIXEL_FORMAT_RGB565; /* the PICA transfer engine converts to it */
++#else
+     unsigned colorMode = RETRO_PIXEL_FORMAT_XRGB8888;
++#endif
+ 
+     if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+         log_cb = log.log;
+@@ -725,7 +771,13 @@ void retro_init(void)
          initializing = true;
  
          retro_thread = co_active();
@@ -5934,11 +6010,37 @@ index 4a9f129..9d772bc 100644
      }
  
      m64p_error ret = CoreStartup(FRONTEND_API_VERSION, ".", ".", NULL, n64DebugCallback, 0, n64StateCallback);
-@@ -1982,8 +1993,14 @@ bool retro_load_game(const struct retro_game_info *game)
+@@ -733,7 +785,11 @@ void retro_init(void)
+         log_cb(RETRO_LOG_ERROR, CORE_NAME ": failed to initialize core (err=%i)\n", ret);
+ }
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_deinit(void)
++#else
+ void retro_deinit(void)
++#endif
+ {
+     // Prevent yield to game_thread on unsuccessful context request
+     if(load_game_successful)
+@@ -1982,12 +2038,35 @@ bool retro_load_game(const struct retro_game_info *game)
      }
  #endif
  
-+#if defined(__3DS__)
++#if defined(CTR64_RA)
++    {
++        /* RetroArch: need_fullpath, the glue reads (or streams) the file into a buffer the core
++         * adopts, as the ctr64 app does */
++        extern void *ctr64_ra_load_rom(const char *path, size_t *size);
++        size_t sz = 0;
++        game_data = (uint8_t*)ctr64_ra_load_rom(game->path, &sz);
++        if (!game_data)
++            return false;
++        game_size = sz;
++        if (!emu_step_load_data())
++            return false;
++        goto ctr64_ra_loaded;
++    }
++#elif defined(__3DS__)
 +    /* ctr64: the frontend hands over a malloc'd buffer; taking ownership avoids one full copy
 +     * of the ROM (up to 64 MB), which the 3DS cannot spare. It is freed after ROM_OPEN. */
 +    game_data = (uint8_t*)game->data;
@@ -5949,6 +6051,153 @@ index 4a9f129..9d772bc 100644
      game_size = game->size;
  
      if (!emu_step_load_data())
+         return false;
++#if defined(CTR64_RA)
++ctr64_ra_loaded:
++#endif
+ 
+     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 || current_rdp_type == RDP_PLUGIN_PARALLEL)
+     {
+@@ -2003,11 +2082,23 @@ bool retro_load_game(const struct retro_game_info *game)
+     }
+     
+     load_game_successful = true;
++#if defined(CTR64_RA)
++    {
++        /* no GL context comes from RetroArch: the PICA backend starts here */
++        extern bool ctr64_ra_after_load(void);
++        if (!ctr64_ra_after_load())
++            return false;
++    }
++#endif
+ 
+     return true;
+ }
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_unload_game(void)
++#else
+ void retro_unload_game(void)
++#endif
+ {
+     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer)
+     {
+@@ -2042,8 +2133,15 @@ void retro_unload_game(void)
+     retro_savestate_complete = false;
+ }
+ 
++#if defined(CTR64_RA)
++extern void ctr64_ra_run_begin(void);
++extern bool ctr64_ra_run_end(const void **frame, unsigned *w, unsigned *h, size_t *pitch);
++#endif
+ void retro_run (void)
+ {
++#if defined(CTR64_RA)
++    ctr64_ra_run_begin();
++#endif
+     libretro_swap_buffer = false;
+     static bool updated = false;
+ 
+@@ -2071,6 +2169,18 @@ void retro_run (void)
+        glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
+     }
+     
++#if defined(CTR64_RA)
++    {
++       const void *frame = NULL;
++       unsigned fw = 0, fh = 0;
++       size_t fp = 0;
++       if (ctr64_ra_run_end(&frame, &fw, &fh, &fp))
++          video_cb(frame, fw, fh, fp);
++       else
++          video_cb(NULL, fw, fh, fp); /* no new image this time: RetroArch shows the last one */
++       return;
++    }
++#endif
+     if (libretro_swap_buffer)
+     {
+        if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
+@@ -2100,7 +2210,11 @@ void retro_run (void)
+     }
+ }
+ 
++#if defined(CTR64_RA)
++static void ctr64_wrapped_retro_reset (void)
++#else
+ void retro_reset (void)
++#endif
+ {
+     CoreDoCommand(M64CMD_RESET, 0, (void*)0);
+ }
+@@ -2135,7 +2249,11 @@ size_t retro_serialize_size (void)
+     return 16788288 + 1024 + 4 + 4096;
+ }
+ 
++#if defined(CTR64_RA)
++static bool ctr64_wrapped_retro_serialize(void *data, size_t size)
++#else
+ bool retro_serialize(void *data, size_t size)
++#endif
+ {
+    if (initializing)
+       return false;
+@@ -2168,7 +2286,11 @@ bool retro_serialize(void *data, size_t size)
+    return !!retro_savestate_result;
+ }
+ 
++#if defined(CTR64_RA)
++static bool ctr64_wrapped_retro_unserialize(const void *data, size_t size)
++#else
+ bool retro_unserialize(const void *data, size_t size)
++#endif
+ {
+    if (initializing)
+       return false;
+@@ -2314,3 +2436,44 @@ void event_set_gameshark(int active)
+     // notify front-end application that gameshark button state has changed
+     StateChanged(M64CORE_INPUT_GAMESHARK, GamesharkActive);
+ }
++
++#if defined(CTR64_RA)
++/* ctr64 RetroArch core: these run the emulator (and with it the graphics plugin) outside
++ * retro_run, so the core takes the GPU for them as retro_run does (ra/ra_glue.c) */
++extern void ctr64_ra_gpu_begin(void);
++extern void ctr64_ra_gpu_end(void);
++bool retro_serialize(void *data, size_t size)
++{
++    bool ok;
++    ctr64_ra_gpu_begin();
++    ok = ctr64_wrapped_retro_serialize(data, size);
++    ctr64_ra_gpu_end();
++    return ok;
++}
++bool retro_unserialize(const void *data, size_t size)
++{
++    bool ok;
++    ctr64_ra_gpu_begin();
++    ok = ctr64_wrapped_retro_unserialize(data, size);
++    ctr64_ra_gpu_end();
++    return ok;
++}
++void retro_unload_game(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_unload_game();
++    ctr64_ra_gpu_end();
++}
++void retro_reset(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_reset();
++    ctr64_ra_gpu_end();
++}
++void retro_deinit(void)
++{
++    ctr64_ra_gpu_begin();
++    ctr64_wrapped_retro_deinit();
++    ctr64_ra_gpu_end();
++}
++#endif
 diff --git a/mupen64plus-core/src/api/callbacks.c b/mupen64plus-core/src/api/callbacks.c
 index 0a3c49b..b167959 100644
 --- a/mupen64plus-core/src/api/callbacks.c
@@ -13432,7 +13681,7 @@ index 6a90cf0..3e2f1f0 100644
      /* add some useful properties to ROM_PARAMS */
      ROM_PARAMS.systemtype = rom_country_code_to_system_type(ROM_HEADER.Country_code);
 diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
-index ef31870..6f2ca6a 100644
+index ef31870..0cacd15 100644
 --- a/mupen64plus-core/src/main/savestates.c
 +++ b/mupen64plus-core/src/main/savestates.c
 @@ -197,7 +197,20 @@ static void savestates_clear_job(void)
@@ -13446,7 +13695,7 @@ index ef31870..6f2ca6a 100644
 +#else
  #define GETDATA(buff, type) *GETARRAY(buff, type, 1)
 +#endif
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +/* ctr64: large arrays are streamed in by the frontend (see savestates_load_m64p) */
 +extern void ctr64_state_fill(void *dst, size_t bytes);
 +#define COPYBIG(dst, buff, type, count) ctr64_state_fill(dst, sizeof(type)*(count))
@@ -13460,7 +13709,7 @@ index ef31870..6f2ca6a 100644
  
  #define PUTDATA(buff, type, value) \
      do { type x = value; PUTARRAY(&x, buff, type, 1); } while(0)
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +/* ctr64: RDRAM and the TLB lookup tables (16 MB) are streamed out by the frontend in order with
 + * the rest of the state instead of being staged in memory (see savestates_save_m64p) */
 +extern void ctr64_state_put(const void *src, size_t bytes);
@@ -13487,15 +13736,20 @@ index ef31870..6f2ca6a 100644
      unsigned char header[44];
      unsigned int version;
      int i;
-@@ -311,7 +341,17 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -311,7 +341,22 @@ int savestates_load_m64p(struct device* dev, const void *data)
  
      /* Read the rest of the savestate */
      savestateSize = 16788244;
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +    /* ctr64: 16 MB of state does not fit the 3DS heap (twice, with this copy). The frontend passes
 +     * the state with RDRAM and the TLB LUTs cut out and streams those into place through
 +     * ctr64_state_fill(); the rest is parsed in place from the caller's buffer. */
 +    savestateSize -= RDRAM_MAX_SIZE + 2 * 0x100000 * sizeof(uint32_t);
++    savestateData = curr = (unsigned char *)data + 44;
++#define memcpy_state(dst, src, n) ((void)0)
++#elif defined(CTR64_RA)
++    /* ctr64 RetroArch core: RetroArch's 16 MB state buffer and a 16 MB copy of it do not both fit
++     * the 3DS heap. The state is parsed in place from RetroArch's buffer. */
 +    savestateData = curr = (unsigned char *)data + 44;
 +#define memcpy_state(dst, src, n) ((void)0)
 +#else
@@ -13505,7 +13759,7 @@ index ef31870..6f2ca6a 100644
      if (savestateData == NULL)
      {
          main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "Insufficient memory to load state.");
-@@ -340,7 +380,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -340,7 +385,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -13514,7 +13768,7 @@ index ef31870..6f2ca6a 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
  #endif
      }
-@@ -360,7 +400,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -360,7 +405,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -13523,7 +13777,7 @@ index ef31870..6f2ca6a 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
          memcpy(using_tlb_data, data + 44 + savestateSize + sizeof(queue), sizeof(using_tlb_data));
  #endif
-@@ -382,7 +422,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -382,7 +427,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
              return 0;
          }
  #else
@@ -13532,7 +13786,7 @@ index ef31870..6f2ca6a 100644
          memcpy(queue, data + 44 + savestateSize, sizeof(queue));
          memcpy(using_tlb_data, data + 44 + savestateSize + sizeof(queue), sizeof(using_tlb_data));
          memcpy(data_0001_0200, data + 44 + savestateSize + sizeof(queue) + sizeof(using_tlb_data), sizeof(data_0001_0200));
-@@ -513,7 +553,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -513,7 +558,7 @@ int savestates_load_m64p(struct device* dev, const void *data)
      dev->dp.dps_regs[DPS_BUFTEST_ADDR_REG] = GETDATA(curr, uint32_t);
      dev->dp.dps_regs[DPS_BUFTEST_DATA_REG] = GETDATA(curr, uint32_t);
  
@@ -13541,7 +13795,7 @@ index ef31870..6f2ca6a 100644
      COPYARRAY(dev->sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
      COPYARRAY(dev->pif.ram, curr, uint8_t, PIF_RAM_SIZE);
  
-@@ -522,8 +562,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -522,8 +567,8 @@ int savestates_load_m64p(struct device* dev, const void *data)
      /* by default, reset flashram state here and load it later if available */
      poweron_flashram(&dev->cart.flashram);
  
@@ -13552,7 +13806,7 @@ index ef31870..6f2ca6a 100644
  
      *r4300_llbit(&dev->r4300) = GETDATA(curr, uint32_t);
      COPYARRAY(r4300_regs(&dev->r4300), curr, int64_t, 32);
-@@ -1045,10 +1085,19 @@ int savestates_load_m64p(struct device* dev, const void *data)
+@@ -1045,10 +1090,19 @@ int savestates_load_m64p(struct device* dev, const void *data)
  
      dev->sp.rsp_task_locked = 0;
      dev->r4300.cp0.interrupt_unsafe_state = 0;
@@ -13572,7 +13826,7 @@ index ef31870..6f2ca6a 100644
  
  #ifndef __LIBRETRO__
      main_message(M64MSG_STATUS, OSD_BOTTOM_LEFT, "State loaded from: %s", namefrompath(filepath));
-@@ -1645,6 +1694,10 @@ int savestates_save_m64p(const struct device* dev, char *filepath)
+@@ -1645,6 +1699,10 @@ int savestates_save_m64p(const struct device* dev, char *filepath)
  int savestates_save_m64p(const struct device* dev, void *data)
  #endif
  {
@@ -13583,24 +13837,27 @@ index ef31870..6f2ca6a 100644
      unsigned char outbuf[4];
      int i;
  
-@@ -1676,7 +1729,12 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1676,7 +1734,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
  
      // Allocate memory for the save state data
      save->size = 16788288 + sizeof(queue) + 4 + 4096;
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +    save->data = curr = malloc(save->size - CTR64_BIG_BYTES);
 +    ctr64_put_mark = curr;
++#elif defined(CTR64_RA)
++    /* ctr64 RetroArch core: written straight into RetroArch's buffer (no second 16 MB) */
++    save->data = curr = (char *)data;
 +#else
      save->data = curr = malloc(save->size);
 +#endif
      if (save->data == NULL)
      {
          free(save->filepath);
-@@ -1686,7 +1744,11 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1686,7 +1752,11 @@ int savestates_save_m64p(const struct device* dev, void *data)
          return 0;
      }
  
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +    memset(save->data, 0, save->size - CTR64_BIG_BYTES);
 +#else
      memset(save->data, 0, save->size);
@@ -13608,7 +13865,7 @@ index ef31870..6f2ca6a 100644
  
      // Write the save state data to memory
      PUTARRAY(savestate_magic, curr, unsigned char, 8);
-@@ -1839,15 +1901,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -1839,15 +1909,15 @@ int savestates_save_m64p(const struct device* dev, void *data)
      PUTDATA(curr, uint32_t, dev->dp.dps_regs[DPS_BUFTEST_ADDR_REG]);
      PUTDATA(curr, uint32_t, dev->dp.dps_regs[DPS_BUFTEST_DATA_REG]);
  
@@ -13627,15 +13884,20 @@ index ef31870..6f2ca6a 100644
  
      /* OK to cast away const qualifier */
      PUTDATA(curr, uint32_t, *r4300_llbit((struct r4300_core*)&dev->r4300));
-@@ -2045,6 +2107,13 @@ int savestates_save_m64p(const struct device* dev, void *data)
+@@ -2045,6 +2115,18 @@ int savestates_save_m64p(const struct device* dev, void *data)
      PUTDATA(curr, uint64_t, *r4300_cp0_latch((struct cp0*)&dev->r4300.cp0));
      PUTDATA(curr, uint64_t, *r4300_cp2_latch((struct cp2*)&dev->r4300.cp2));
  
-+#if defined(__LIBRETRO__) && defined(__3DS__)
++#if defined(__LIBRETRO__) && defined(__3DS__) && !defined(CTR64_RA)
 +    /* the rest, zero-padded to the full state size like the buffered path */
 +    ctr64_state_put(ctr64_put_mark, (char *)save->data + (save->size - CTR64_BIG_BYTES) - ctr64_put_mark);
 +    free(save->data);
 +    free(save);
++    return 1;
++#endif
++#if defined(CTR64_RA)
++    free(save);
++    StateChanged(M64CORE_STATE_SAVECOMPLETE, 1);
 +    return 1;
 +#endif
      init_work(&save->work, savestates_save_m64p_work);
