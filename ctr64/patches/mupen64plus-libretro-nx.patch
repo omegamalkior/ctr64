@@ -820,6 +820,119 @@ index 0000000..7c0156a
 +#else
 +#define CTR64_PROF(id)
 +#endif
+diff --git a/GLideN64/src/Ctr64Words.h b/GLideN64/src/Ctr64Words.h
+new file mode 100644
+index 0000000..4205276
+--- /dev/null
++++ b/GLideN64/src/Ctr64Words.h
+@@ -0,0 +1,107 @@
++#ifndef CTR64_WORDS_H
++#define CTR64_WORDS_H
++/* ctr64 (3DS, ARM11): word runs compared / filled 8 words per load/store-multiple.
++ * Used by the frame buffer validity checks (FrameBuffer::isValid, every VI) and RDRAM fills
++ * (FrameBufferList::fillRDRAM, every clear). Answers are the same as the plain loops:
++ * the scans only skip groups whose words are all exactly equal; every other group is left to
++ * the caller's exact (masked) count. */
++
++
++#if defined(__3DS__) && defined(__arm__) && !defined(__thumb__)
++/* First 8-word group at or after p (p..end, end - p a multiple of 8 words) that is not entirely
++ * equal to v; end if all are. */
++static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
++{
++	__asm__ volatile(
++		"1:\n\t"
++		"cmp     %[p], %[end]\n\t"
++		"bhs     2f\n\t"
++		"ldm     %[p], {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
++		"teq     r4, %[v]\n\t"
++		"teqeq   r5, %[v]\n\t"
++		"teqeq   r6, %[v]\n\t"
++		"teqeq   r7, %[v]\n\t"
++		"teqeq   r8, %[v]\n\t"
++		"teqeq   r9, %[v]\n\t"
++		"teqeq   r10, %[v]\n\t"
++		"teqeq   r12, %[v]\n\t"
++		"addeq   %[p], %[p], #32\n\t"
++		"beq     1b\n\t"
++		"2:\n\t"
++		: [p] "+r"(p)
++		: [end] "r"(end), [v] "r"(v)
++		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	return p;
++}
++
++/* First 4-word group at or after a (a..aend, a multiple of 4 words) where a differs from b
++ * (b advances with a); aend if none. */
++static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
++{
++	__asm__ volatile(
++		"1:\n\t"
++		"cmp     %[a], %[aend]\n\t"
++		"bhs     2f\n\t"
++		"ldm     %[a], {r4, r5, r6, r7}\n\t"
++		"ldm     %[b], {r8, r9, r10, r12}\n\t"
++		"teq     r4, r8\n\t"
++		"teqeq   r5, r9\n\t"
++		"teqeq   r6, r10\n\t"
++		"teqeq   r7, r12\n\t"
++		"addeq   %[a], %[a], #16\n\t"
++		"addeq   %[b], %[b], #16\n\t"
++		"beq     1b\n\t"
++		"2:\n\t"
++		: [a] "+r"(a), [b] "+r"(b)
++		: [aend] "r"(aend)
++		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	return a;
++}
++
++/* p[0..n) = v */
++static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
++{
++	unsigned int *e8 = p + (n & ~7u);
++	if (p != e8) {
++		__asm__ volatile(
++			"mov     r4, %[v]\n\t"
++			"mov     r5, %[v]\n\t"
++			"mov     r6, %[v]\n\t"
++			"mov     r7, %[v]\n\t"
++			"mov     r8, %[v]\n\t"
++			"mov     r9, %[v]\n\t"
++			"mov     r10, %[v]\n\t"
++			"mov     r12, %[v]\n\t"
++			"1:\n\t"
++			"stmia   %[p]!, {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
++			"cmp     %[p], %[e]\n\t"
++			"blo     1b\n\t"
++			: [p] "+r"(p)
++			: [e] "r"(e8), [v] "r"(v)
++			: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	}
++	for (unsigned int i = 0; i < (n & 7u); ++i)
++		p[i] = v;
++}
++#else
++static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
++{
++	while (p < end && p[0] == v && p[1] == v && p[2] == v && p[3] == v && p[4] == v && p[5] == v &&
++		   p[6] == v && p[7] == v)
++		p += 8;
++	return p;
++}
++static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
++{
++	while (a < aend && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3])
++		a += 4, b += 4;
++	return a;
++}
++static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
++{
++	for (unsigned int i = 0; i < n; ++i)
++		p[i] = v;
++}
++#endif
++
++#endif
 diff --git a/GLideN64/src/DepthBuffer.cpp b/GLideN64/src/DepthBuffer.cpp
 index 05cc8fe..47dd49d 100644
 --- a/GLideN64/src/DepthBuffer.cpp
@@ -939,8 +1052,23 @@ index ac4e150..855667d 100644
  	void clearBuffer();
  	void setCleared(bool _cleared);
  	DepthBuffer *findBuffer(u32 _address);
+diff --git a/GLideN64/src/DisplayWindow.cpp b/GLideN64/src/DisplayWindow.cpp
+index c817af3..e4bcdd1 100644
+--- a/GLideN64/src/DisplayWindow.cpp
++++ b/GLideN64/src/DisplayWindow.cpp
+@@ -8,6 +8,10 @@
+ #include "PluginAPI.h"
+ #include "FrameBuffer.h"
+ 
++#ifdef __3DS__
++DisplayWindow * g_ctr64DisplayWindow = nullptr;
++#endif
++
+ bool DisplayWindow::start()
+ {
+ 	if (!_start())
 diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
-index fe42b7f..3498378 100644
+index fe42b7f..8de6679 100644
 --- a/GLideN64/src/DisplayWindow.h
 +++ b/GLideN64/src/DisplayWindow.h
 @@ -28,6 +28,19 @@ public:
@@ -963,16 +1091,40 @@ index fe42b7f..3498378 100644
  	f32 getScaleX() const { return m_scaleX; }
  	f32 getScaleY() const { return m_scaleY; }
  	f32 getAdjustScale() const { return m_adjustScale; }
+@@ -90,8 +103,22 @@ private:
+ 
+ };
+ 
++#ifdef __3DS__
++/* ctr64: dwnd() is called for every vertex load and triangle. The window object is looked up
++ * once (DisplayWindow::get() is a call into the backend with a static-initialisation guard). */
++extern DisplayWindow * g_ctr64DisplayWindow;
++inline
++DisplayWindow & dwnd()
++{
++	DisplayWindow * w = g_ctr64DisplayWindow;
++	if (__builtin_expect(w == nullptr, 0))
++		w = g_ctr64DisplayWindow = &DisplayWindow::get();
++	return *w;
++}
++#else
+ inline
+ DisplayWindow & dwnd()
+ {
+ 	return DisplayWindow::get();
+ }
++#endif
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 68cf2bf..09f05ee 100644
+index 68cf2bf..abc5832 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
 +#include "Ctr64Prof.h"
++#include "Ctr64Words.h"
  #include <assert.h>
  #include <math.h>
  #include <algorithm>
-@@ -94,6 +95,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
+@@ -94,6 +96,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
  	_initFrameBufferTexture(m_startAddress, _width, _height, m_scale, _format, _size, _pTexture);
  }
  
@@ -983,7 +1135,7 @@ index 68cf2bf..09f05ee 100644
  static
  void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32 _t, bool _multisampling)
  {
-@@ -107,6 +112,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -107,6 +113,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  	initParams.height = _pTexture->height;
  	if (_pTexture->size > G_IM_SIZ_8b) {
  		initParams.internalFormat = fbTexFormat.colorInternalFormat;
@@ -993,7 +1145,7 @@ index 68cf2bf..09f05ee 100644
  		initParams.format = fbTexFormat.colorFormat;
  		initParams.dataType = fbTexFormat.colorType;
  	} else {
-@@ -115,6 +123,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -115,6 +124,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  		initParams.dataType = fbTexFormat.monochromeType;
  	}
  	gfxContext.init2DTexture(initParams);
@@ -1003,7 +1155,7 @@ index 68cf2bf..09f05ee 100644
  
  	if (!_multisampling) {
  		Context::TexParameters texParams;
-@@ -146,6 +157,10 @@ bool FrameBuffer::isAuxiliary() const
+@@ -146,6 +158,10 @@ bool FrameBuffer::isAuxiliary() const
  	return m_width != VI.width || m_size < G_IM_SIZ_16b;
  }
  
@@ -1014,7 +1166,7 @@ index 68cf2bf..09f05ee 100644
  void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
  {
  	m_startAddress = _address;
-@@ -161,6 +176,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
+@@ -161,6 +177,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
  	} else {
  		m_scale = std::max(dwnd().getScaleX(), 1.0f);
  	}
@@ -1039,7 +1191,7 @@ index 68cf2bf..09f05ee 100644
  	m_cfb = _cfb;
  	m_cleared = false;
  	m_fingerprint = false;
-@@ -190,6 +223,9 @@ void FrameBuffer::updateEndAddress()
+@@ -190,6 +224,9 @@ void FrameBuffer::updateEndAddress()
  {
  	const u32 height = max(1U, m_height);
  	m_endAddress = min(RDRAMSize, m_startAddress + (((m_width * height) << m_size >> 1) - 1));
@@ -1049,7 +1201,7 @@ index 68cf2bf..09f05ee 100644
  }
  
  inline
-@@ -210,8 +246,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
+@@ -210,8 +247,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
  	m_clearParams.lrx = _lrx;
  	m_clearParams.uly = _uly;
  	m_clearParams.lry = _lry;
@@ -1066,7 +1218,7 @@ index 68cf2bf..09f05ee 100644
  void FrameBuffer::copyRdram()
  {
  	const u32 stride = m_width << m_size >> 1;
-@@ -239,10 +283,17 @@ void FrameBuffer::copyRdram()
+@@ -239,10 +284,17 @@ void FrameBuffer::copyRdram()
  				pData[start++] = 0;
  		}
  		m_fingerprint = true;
@@ -1084,7 +1236,7 @@ index 68cf2bf..09f05ee 100644
  }
  
  void FrameBuffer::setDirty()
-@@ -251,6 +302,9 @@ void FrameBuffer::setDirty()
+@@ -251,6 +303,9 @@ void FrameBuffer::setDirty()
  	m_RdramCopy.clear();
  }
  
@@ -1094,7 +1246,7 @@ index 68cf2bf..09f05ee 100644
  bool FrameBuffer::isValid(bool _forceCheck) const
  {
  	if (!_forceCheck) {
-@@ -272,6 +326,54 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -272,6 +327,84 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
  		const u32 * dst = pData + start;
  		u32 wrongPixels = 0;
@@ -1123,19 +1275,49 @@ index 68cf2bf..09f05ee 100644
 +			if (!changed)
 +				return true;
 +		}
++		/* groups whose words all still hold the exact fill value are skipped by
++		 * ctr64_skip_eq8 (ldm + teq chain); the others are counted as before */
++		const u32 rawFill = m_clearParams.fillcolor;
++		if (m_clearParams.ulx == 0 && static_cast<u32>(m_clearParams.lrx) == 2 * ci_width_in_dwords &&
++			lry > m_clearParams.uly && (ci_width_in_dwords & 7) == 0) {
++			/* Full-width clear of a 16-bit buffer: the loop below reads lrx = 2 * width words per
++			 * row from each row start, so every word but the first and the last row's worth is
++			 * read (and counted) twice. Here each word is read once and a differing word counts
++			 * as often as the loop would count it: the same total, so the same answer. */
++			const u32 W = ci_width_in_dwords;
++			const u32 n = static_cast<u32>(lry - m_clearParams.uly);
++			const u32 *const seg[4] = { dst, dst + W, dst + n * W, dst + (n + 1) * W };
++			for (u32 sgi = 0; sgi < 3; ++sgi) {
++				const u32 weight = sgi == 1 ? 2 : 1;
++				const u32 *const ge = seg[sgi + 1];
++				for (const u32 *p = seg[sgi]; p < ge; p += 8) {
++					p = ctr64_skip_eq8(p, ge, rawFill);
++					if (p == ge)
++						break;
++					for (u32 k = 0; k < 8; ++k)
++						if ((p[k] & 0xFFFEFFFE) != testColor)
++							wrongPixels += weight;
++					if (wrongPixels >= limit)
++						return false;
++				}
++			}
++			return wrongPixels < limit;
++		}
 +		for (s32 y = m_clearParams.uly; y < lry; ++y) {
 +			s32 x = m_clearParams.ulx;
-+			for (; x + 8 <= m_clearParams.lrx; x += 8) {
-+				const u32 *p = dst + x;
-+				if ((((p[0] ^ testColor) | (p[1] ^ testColor) | (p[2] ^ testColor) | (p[3] ^ testColor) |
-+					  (p[4] ^ testColor) | (p[5] ^ testColor) | (p[6] ^ testColor) | (p[7] ^ testColor)) & 0xFFFEFFFE) == 0)
-+					continue;
++			const s32 n8 = m_clearParams.lrx > x ? ((m_clearParams.lrx - x) & ~7) : 0;
++			const u32 *const ge = dst + x + n8;
++			for (const u32 *p = dst + x; p < ge; p += 8) {
++				p = ctr64_skip_eq8(p, ge, rawFill);
++				if (p == ge)
++					break;
 +				for (u32 k = 0; k < 8; ++k)
 +					if ((p[k] & 0xFFFEFFFE) != testColor)
 +						++wrongPixels;
 +				if (wrongPixels >= limit)
 +					return false;
 +			}
++			x += n8;
 +			for (; x < m_clearParams.lrx; ++x) {
 +				if ((dst[x] & 0xFFFEFFFE) != testColor)
 +					++wrongPixels;
@@ -1149,7 +1331,7 @@ index 68cf2bf..09f05ee 100644
  		for (s32 y = m_clearParams.uly; y < lry; ++y) {
  			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
  				if ((dst[x] & 0xFFFEFFFE) != testColor)
-@@ -280,6 +382,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -280,6 +413,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  			dst += ci_width_in_dwords;
  		}
  		return wrongPixels < (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
@@ -1157,7 +1339,7 @@ index 68cf2bf..09f05ee 100644
  	} else if (m_fingerprint) {
  			//check if our fingerprint is still there
  			u32 start = m_startAddress >> 2;
-@@ -293,11 +396,56 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -293,11 +427,59 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 size_dwords = size >> 2;
  		u32 start = m_startAddress >> 2;
  		u32 wrongPixels = 0;
@@ -1189,16 +1371,19 @@ index 68cf2bf..09f05ee 100644
 +			if (!changed)
 +				return true;
 +		}
-+		for (; i + 8 <= size_dwords; i += 8) {
++		/* identical 4-word groups skipped by ctr64_skip_same4 (ldm + teq chain) */
++		const u32 n4 = size_dwords & ~3u;
++		while (i < n4) {
++			i = static_cast<u32>(ctr64_skip_same4(p + i, p + n4, pCopy + i) - p);
++			if (i >= n4)
++				break;
 +			const u32 *c = pCopy + i, *d = p + i;
-+			if ((((d[0] ^ c[0]) | (d[1] ^ c[1]) | (d[2] ^ c[2]) | (d[3] ^ c[3]) |
-+				  (d[4] ^ c[4]) | (d[5] ^ c[5]) | (d[6] ^ c[6]) | (d[7] ^ c[7])) & 0xFFFEFFFE) == 0)
-+				continue;
-+			for (u32 k = 0; k < 8; ++k)
++			for (u32 k = 0; k < 4; ++k)
 +				if (((d[k] ^ c[k]) & 0xFFFEFFFE) != 0)
 +					++wrongPixels;
 +			if (wrongPixels >= limit)
 +				return false;
++			i += 4;
 +		}
 +		for (; i < size_dwords; ++i)
 +			if (((p[i] ^ pCopy[i]) & 0xFFFEFFFE) != 0)
@@ -1214,7 +1399,7 @@ index 68cf2bf..09f05ee 100644
  	}
  	return true; // No data to decide
  }
-@@ -471,6 +619,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
+@@ -471,6 +653,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
  	const bool getDepthTexture = m_isDepthBuffer &&
  								 gDP.colorImage.address == gDP.depthImageAddress &&
  								 m_pDepthBuffer != nullptr &&
@@ -1227,7 +1412,7 @@ index 68cf2bf..09f05ee 100644
  								 (config.generalEmulation.hacks & hack_ZeldaMM) == 0;
  	CachedTexture *pTexture = getDepthTexture ? m_pDepthBuffer->m_pDepthBufferTexture : m_pTexture;
  
-@@ -650,6 +804,12 @@ void FrameBufferList::init()
+@@ -650,6 +838,12 @@ void FrameBufferList::init()
  void FrameBufferList::destroy() {
  	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  	m_list.clear();
@@ -1240,7 +1425,7 @@ index 68cf2bf..09f05ee 100644
  	m_pCurrent = nullptr;
  	m_pCopy = nullptr;
  	m_overscan.destroy();
-@@ -687,22 +847,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
+@@ -687,22 +881,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_list.back().m_FBO);
  }
  
@@ -1303,7 +1488,7 @@ index 68cf2bf..09f05ee 100644
  }
  
  inline
-@@ -731,15 +931,27 @@ void FrameBufferList::removeIntersections()
+@@ -731,15 +965,27 @@ void FrameBufferList::removeIntersections()
  		if (iter->m_startAddress <= m_pCurrent->m_startAddress && iter->m_endAddress >= m_pCurrent->m_startAddress) { // [  {  ]
  			if (isOverlapping(&(*iter), m_pCurrent)) {
  				iter->m_endAddress = m_pCurrent->m_startAddress - 1;
@@ -1331,7 +1516,7 @@ index 68cf2bf..09f05ee 100644
  		}
  	} while (iter != m_list.begin());
  }
-@@ -757,6 +969,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
+@@ -757,6 +1003,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
  	if (m_pCurrent == nullptr)
  		return;
  	m_pCurrent->updateEndAddress();
@@ -1341,7 +1526,7 @@ index 68cf2bf..09f05ee 100644
  	removeIntersections();
  }
  
-@@ -767,10 +982,18 @@ void FrameBufferList::_createScreenSizeBuffer()
+@@ -767,10 +1016,18 @@ void FrameBufferList::_createScreenSizeBuffer()
  	m_list.emplace_front();
  	FrameBuffer & buffer = m_list.front();
  	buffer.init(VI.width * 2, G_IM_FMT_RGBA, G_IM_SIZ_16b, static_cast<u16>(VI.width), false);
@@ -1360,7 +1545,7 @@ index 68cf2bf..09f05ee 100644
  	if (_width > 640)
  		return;
  
-@@ -799,6 +1022,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -799,6 +1056,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		bPrevIsDepth = m_pCurrent->m_isDepthBuffer;
  		m_pCurrent->m_readable = true;
  		m_pCurrent->updateEndAddress();
@@ -1370,7 +1555,7 @@ index 68cf2bf..09f05ee 100644
  
  		if (!m_pCurrent->m_isDepthBuffer &&
  			!m_pCurrent->m_copiedToRdram &&
-@@ -812,12 +1038,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -812,12 +1072,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		removeIntersections();
  	}
  
@@ -1400,7 +1585,7 @@ index 68cf2bf..09f05ee 100644
  
  	auto isSubBuffer = [_address, _width, _size, &wnd](const FrameBuffer * _pBuffer) -> bool
  	{
-@@ -861,14 +1104,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -861,14 +1138,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  				return;
  			} else if (isOverlappingBuffer(m_pCurrent)) {
  				m_pCurrent->m_endAddress = _address - 1;
@@ -1447,7 +1632,7 @@ index 68cf2bf..09f05ee 100644
  			removeBuffer(m_pCurrent->m_startAddress);
  			m_pCurrent = nullptr;
  		} else {
-@@ -897,6 +1172,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -897,6 +1206,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		FrameBuffer & buffer = m_list.front();
  		buffer.init(_address, _format, _size, _width, _cfb);
  		m_pCurrent = &buffer;
@@ -1462,7 +1647,7 @@ index 68cf2bf..09f05ee 100644
  		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
  		if (_cfb)
  			m_pCurrent->copyRdram();
-@@ -945,6 +1228,9 @@ void FrameBufferList::removeAux()
+@@ -945,6 +1262,9 @@ void FrameBufferList::removeAux()
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1472,7 +1657,7 @@ index 68cf2bf..09f05ee 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -960,6 +1246,9 @@ void FrameBufferList::removeBuffer(u32 _address )
+@@ -960,6 +1280,9 @@ void FrameBufferList::removeBuffer(u32 _address )
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			m_list.erase(iter);
@@ -1482,7 +1667,7 @@ index 68cf2bf..09f05ee 100644
  			return;
  		}
  }
-@@ -974,6 +1263,9 @@ void FrameBufferList::removeBuffers(u32 _width)
+@@ -974,6 +1297,9 @@ void FrameBufferList::removeBuffers(u32 _width)
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1492,7 +1677,7 @@ index 68cf2bf..09f05ee 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -1101,15 +1393,31 @@ void FrameBufferList::_renderScreenSizeBuffer()
+@@ -1101,15 +1427,31 @@ void FrameBufferList::_renderScreenSizeBuffer()
  	blitParams.srcY0 = srcCoord[3];
  	blitParams.srcX1 = srcCoord[2];
  	blitParams.srcY1 = srcCoord[1];
@@ -1524,7 +1709,7 @@ index 68cf2bf..09f05ee 100644
  	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
  		textureParameters::FILTER_LINEAR :
  		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
-@@ -1330,13 +1638,27 @@ void FrameBufferList::OverscanBuffer::init()
+@@ -1330,13 +1672,27 @@ void FrameBufferList::OverscanBuffer::init()
  	if (m_enabled)
  		m_FBO = gfxContext.createFramebuffer();
  
@@ -1556,7 +1741,7 @@ index 68cf2bf..09f05ee 100644
  }
  
  void FrameBufferList::OverscanBuffer::destroy()
-@@ -1464,6 +1786,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
+@@ -1464,6 +1820,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
  
  void FrameBufferList::renderBuffer()
  {
@@ -1564,7 +1749,7 @@ index 68cf2bf..09f05ee 100644
  	if (g_debugger.isDebugMode()) {
  		g_debugger.draw();
  		return;
-@@ -1631,7 +1954,7 @@ void FrameBufferList::renderBuffer()
+@@ -1631,7 +1988,7 @@ void FrameBufferList::renderBuffer()
  	blitParams.readBuffer = readBuffer;
  	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
  
@@ -1573,7 +1758,7 @@ index 68cf2bf..09f05ee 100644
  
  	if (pNextBuffer != nullptr) {
  		pNextBuffer->m_isMainBuffer = true;
-@@ -1711,12 +2034,31 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
+@@ -1711,12 +2068,26 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
  	dst += static_cast<u32>(uly) * ci_width_in_dwords;
  	if (!isMemoryWritable(dst, lowerBound - gDP.colorImage.address))
  		return;
@@ -1584,14 +1769,9 @@ index 68cf2bf..09f05ee 100644
 +		ctr64_gfx_wrote(gDP.colorImage.address + static_cast<u32>(uly) * rowBytes, gDP.colorImage.address + static_cast<u32>(lry) * rowBytes);
 +	}
 +	const u32 fill = gDP.fillColor.color;
++	const u32 n = lrx > ulx ? static_cast<u32>(lrx - ulx) : 0;
 +	for (s32 y = uly; y < lry; ++y) {
-+		u32 *p = dst + ulx, *const e = dst + (lrx > ulx ? lrx : ulx);
-+		for (; p + 8 <= e; p += 8) {
-+			p[0] = fill; p[1] = fill; p[2] = fill; p[3] = fill;
-+			p[4] = fill; p[5] = fill; p[6] = fill; p[7] = fill;
-+		}
-+		for (; p < e; ++p)
-+			*p = fill;
++		ctr64_fill_words(dst + ulx, n, fill); /* stm of 8 registers */
 +		dst += ci_width_in_dwords;
 +	}
 +#else
@@ -1737,7 +1917,7 @@ index 2041bac..35d026f 100644
  
  		void drawTriangles(const DrawTriangleParameters & _params);
 diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
-index a2fb0af..1e07cda 100644
+index a2fb0af..a4d4989 100644
 --- a/GLideN64/src/GraphicsDrawer.cpp
 +++ b/GLideN64/src/GraphicsDrawer.cpp
 @@ -1,3 +1,8 @@
@@ -1749,7 +1929,7 @@ index a2fb0af..1e07cda 100644
  #include <algorithm>
  #include <string>
  #include <thread>
-@@ -38,6 +43,11 @@ GraphicsDrawer::~GraphicsDrawer()
+@@ -38,6 +43,57 @@ GraphicsDrawer::~GraphicsDrawer()
  void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  {
  	m_statistics.drawnTris++;
@@ -1757,11 +1937,57 @@ index a2fb0af..1e07cda 100644
 +	ctr64_cbfd_resolve(triangles.vertices[_v0]);
 +	ctr64_cbfd_resolve(triangles.vertices[_v1]);
 +	ctr64_cbfd_resolve(triangles.vertices[_v2]);
-+#endif
++	/* ctr64: the same steps in the same order with the three vertices looked up once (the loops
++	 * below index the element and vertex arrays again for every field) */
++	const u32 firstIndex = triangles.num;
++	u16 * const elem = triangles.elements.data() + firstIndex;
++	elem[0] = static_cast<u16>(_v0);
++	elem[1] = static_cast<u16>(_v1);
++	elem[2] = static_cast<u16>(_v2);
++	triangles.num = firstIndex + 3;
++	triangles.maxElement = std::max(std::max(triangles.maxElement, _v0), std::max(_v1, _v2));
++
++	SPVertex * const verts = triangles.vertices.data();
++	SPVertex * const tri[3] = { &verts[elem[0]], &verts[elem[1]], &verts[elem[2]] };
++	m_modifyVertices |= tri[0]->modify | tri[1]->modify | tri[2]->modify;
++
++	tri[0]->bc0 = 1.0f; tri[0]->bc1 = 0.0f;
++	tri[1]->bc0 = 0.0f; tri[1]->bc1 = 1.0f;
++	tri[2]->bc0 = 0.0f; tri[2]->bc1 = 0.0f;
++
++	if ((gSP.geometryMode & G_LIGHTING) == 0) {
++		if ((gSP.geometryMode & G_SHADE) == 0) {
++			// Prim shading
++			const f32 r = gDP.primColor.r, g = gDP.primColor.g, b = gDP.primColor.b, a = gDP.primColor.a;
++			for (u32 i = 0; i < 3; ++i) {
++				tri[i]->flat_r = r;
++				tri[i]->flat_g = g;
++				tri[i]->flat_b = b;
++				tri[i]->flat_a = a;
++			}
++		}
++		else if ((gSP.geometryMode & G_SHADING_SMOOTH) == 0) {
++			// Flat shading
++			SPVertex & vtx0 = *tri[((RSP.w1 >> 24) & 3) % 3];
++			for (u32 i = 0; i < 3; ++i) {
++				SPVertex & vtx = *tri[i];
++				vtx.r = vtx.flat_r = vtx0.r;
++				vtx.g = vtx.flat_g = vtx0.g;
++				vtx.b = vtx.flat_b = vtx0.b;
++				vtx.a = vtx.flat_a = vtx0.a;
++			}
++		}
++	}
++
++	if (gDP.otherMode.depthSource == G_ZS_PRIM) {
++		for (u32 i = 0; i < 3; ++i)
++			tri[i]->z = gSPPrimDepthZ() * tri[i]->w;
++	}
++#else
  	const u32 firstIndex = triangles.num;
  	triangles.elements[triangles.num++] = static_cast<u16>(_v0);
  	triangles.elements[triangles.num++] = static_cast<u16>(_v1);
-@@ -83,7 +93,7 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
+@@ -83,9 +139,10 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  	if (gDP.otherMode.depthSource == G_ZS_PRIM) {
  		for (u32 i = firstIndex; i < triangles.num; ++i) {
  			SPVertex & vtx = triangles.vertices[triangles.elements[i]];
@@ -1769,8 +1995,11 @@ index a2fb0af..1e07cda 100644
 +			vtx.z = gSPPrimDepthZ() * vtx.w;
  		}
  	}
++#endif
  }
-@@ -265,6 +275,17 @@ void GraphicsDrawer::_legacyBlending() const
+ 
+ void GraphicsDrawer::_updateCullFace() const
+@@ -265,6 +322,17 @@ void GraphicsDrawer::_legacyBlending() const
  	if (gDP.otherMode.forceBlender != 0 && gDP.otherMode.cycleType < G_CYC_COPY) {
  		BlendParam sfactor, dfactor;
  
@@ -1788,7 +2017,7 @@ index a2fb0af..1e07cda 100644
  		switch (blendmode)
  		{
  			// Mace objects
-@@ -317,8 +338,12 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -317,8 +385,12 @@ void GraphicsDrawer::_legacyBlending() const
  			//Space Invaders
  		case 0x0448: // Add
  		case 0x055A:
@@ -1802,7 +2031,7 @@ index a2fb0af..1e07cda 100644
  			break;
  
  		case 0xc712: // Pokemon Stadium?
-@@ -394,6 +419,12 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -394,6 +466,12 @@ void GraphicsDrawer::_legacyBlending() const
  			if (gDP.otherMode.c2_m2a == 1)
  				useMemColor = true;
  		}
@@ -1815,7 +2044,7 @@ index a2fb0af..1e07cda 100644
  		if (useMemColor) {
  			gfxContext.enable(enable::BLEND, true);
  			gfxContext.setBlending(blend::ZERO, blend::ONE);
-@@ -632,8 +663,10 @@ void GraphicsDrawer::_updateTextures() const
+@@ -632,8 +710,10 @@ void GraphicsDrawer::_updateTextures() const
  		for (u32 t = 0; t < 2; ++t) {
  			if (pCurrentCombiner->usesTile(t))
  				textureCache().update(t);
@@ -1826,7 +2055,7 @@ index a2fb0af..1e07cda 100644
  		}
  	}
  	gDP.changed &= ~(CHANGED_TILE | CHANGED_TMEM);
-@@ -642,6 +675,7 @@ void GraphicsDrawer::_updateTextures() const
+@@ -642,6 +722,7 @@ void GraphicsDrawer::_updateTextures() const
  
  void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  {
@@ -1834,7 +2063,7 @@ index a2fb0af..1e07cda 100644
  	CombinerInfo & cmbInfo = CombinerInfo::get();
  	cmbInfo.setPolygonMode(_drawingState);
  	cmbInfo.update();
-@@ -785,7 +819,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+@@ -785,7 +866,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  		}
  
  		setDepthCopyParameters();
@@ -1843,7 +2072,7 @@ index a2fb0af..1e07cda 100644
  	} else if (m_depthCopyMode != BgDepthCopyMode::eCopyDone &&
  		isCurrentColorImageDepthImage() &&
  		config.generalEmulation.enableFragmentDepthWrite != 0 &&
-@@ -819,6 +853,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+@@ -819,6 +900,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  
  void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
  {
@@ -1851,7 +2080,7 @@ index a2fb0af..1e07cda 100644
  	m_texrectDrawer.draw();
  
  	if ((m_modifyVertices & MODIFY_XY) != 0)
-@@ -846,33 +881,147 @@ bool GraphicsDrawer::_canDraw() const
+@@ -846,33 +928,147 @@ bool GraphicsDrawer::_canDraw() const
  	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
  }
  
@@ -2005,7 +2234,7 @@ index a2fb0af..1e07cda 100644
  		}
  		frameBufferList().setBufferChanged(maxY);
  		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
-@@ -882,11 +1031,22 @@ void GraphicsDrawer::drawTriangles()
+@@ -882,11 +1078,22 @@ void GraphicsDrawer::drawTriangles()
  				pCurrentDepthBuffer->setDirty();
  		}
  	} else {
@@ -2028,7 +2257,7 @@ index a2fb0af..1e07cda 100644
  	dropRenderState();
  }
  
-@@ -977,6 +1137,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
+@@ -977,6 +1184,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
  				pCurrentDepthBuffer->setDirty();
  		}
  	} else {
@@ -2040,7 +2269,7 @@ index a2fb0af..1e07cda 100644
  		gfxContext.drawTriangles(triParams);
  	}
  	dropRenderState();
-@@ -1072,6 +1237,10 @@ void GraphicsDrawer::_drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag)
+@@ -1072,6 +1284,10 @@ void GraphicsDrawer::_drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  
  void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  {
@@ -2051,7 +2280,7 @@ index a2fb0af..1e07cda 100644
  	m_texrectDrawer.draw();
  	m_statistics.lines++;
  
-@@ -1108,6 +1277,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
+@@ -1108,6 +1324,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  
  void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
  {
@@ -2059,7 +2288,7 @@ index a2fb0af..1e07cda 100644
  	m_texrectDrawer.draw();
  	m_statistics.fillRects++;
  
-@@ -1125,7 +1295,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
+@@ -1125,7 +1342,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
  
  	gfxContext.enable(enable::CULL_FACE, false);
  
@@ -2068,7 +2297,7 @@ index a2fb0af..1e07cda 100644
  	const float W = 1.0f;
  	m_rect[0].x = static_cast<f32>(_ulx);
  	m_rect[0].y = static_cast<f32>(_uly);
-@@ -1319,9 +1489,29 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
+@@ -1319,9 +1536,29 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
  // Return true if actuial rendering is not necessary
  static bool(*texturedRectSpecial)(const GraphicsDrawer::TexturedRectParams & _params) = nullptr;
  
@@ -2098,7 +2327,7 @@ index a2fb0af..1e07cda 100644
  	m_drawingState = DrawingState::TexRect;
  	m_statistics.texRects++;
  
-@@ -1336,9 +1526,42 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1336,9 +1573,42 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  			m_texrectDrawer.draw();
  		gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
  		gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
@@ -2141,7 +2370,7 @@ index a2fb0af..1e07cda 100644
  
  		if (_params.texrectCmd && texturedRectSpecial != nullptr && texturedRectSpecial(_params)) {
  			gSP.changed |= CHANGED_GEOMETRYMODE | CHANGED_VIEWPORT;
-@@ -1369,7 +1592,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1369,7 +1639,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  		&& (cache.current[0] != nullptr)
  		//		&& (cache.current[0] == nullptr || cache.current[0]->format == G_IM_FMT_RGBA || cache.current[0]->format == G_IM_FMT_CI)
  		&& !bUseFbTexture && !bUseHdTexture);
@@ -2150,7 +2379,7 @@ index a2fb0af..1e07cda 100644
  	const float W = 1.0f;
  	const f32 ulx = _params.ulx;
  	const f32 uly = _params.uly;
-@@ -1514,6 +1737,15 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1514,6 +1784,15 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  	m_rect[3].bc1 = 1.0f;
  
  
@@ -2166,7 +2395,7 @@ index a2fb0af..1e07cda 100644
  	if (bUseTexrectDrawer) {
  		if (m_bBGMode) {
  			m_texrectDrawer.addBackgroundRect();
-@@ -1523,7 +1755,12 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1523,7 +1802,12 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  			return;
  	}
  
@@ -2179,7 +2408,7 @@ index a2fb0af..1e07cda 100644
  	Context::DrawRectParameters rectParams;
  	rectParams.mode = drawmode::TRIANGLE_STRIP;
  	rectParams.verticesCount = 4;
-@@ -1848,6 +2085,10 @@ void GraphicsDrawer::_setSpecialTexrect() const
+@@ -1848,6 +2132,10 @@ void GraphicsDrawer::_setSpecialTexrect() const
  		texturedRectSpecial = texturedRectPaletteMod;
  	else
  		texturedRectSpecial = nullptr;
@@ -13107,6 +13336,42 @@ index 99767bc..91940d7 100644
      if (!sp->rsp_task_locked)
      {
          sp->regs[SP_STATUS_REG] |=
+diff --git a/mupen64plus-core/src/device/rcp/vi/vi_controller.c b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+index e3b035d..c483ea4 100644
+--- a/mupen64plus-core/src/device/rcp/vi/vi_controller.c
++++ b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+@@ -100,7 +100,31 @@ void read_vi_regs(void* opaque, uint32_t address, uint32_t* value)
+         uint32_t* next_vi = get_event(&vi->mi->r4300->cp0.q, VI_INT);
+         if (next_vi != NULL) {
+             cp0_update_count(vi->mi->r4300);
++#ifdef __3DS__
++            /* ctr64: games that wait for a scanline read this register in a loop, and the ARM11
++             * has no divide instruction. Multiply by a cached reciprocal and correct the
++             * estimate: exactly the same quotient as the division. */
++            {
++                static uint32_t recip_d, recip_m;
++                const uint32_t n = vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG]);
++                const uint32_t d = vi->count_per_scanline;
++                if (d < 2) {
++                    vi->regs[VI_CURRENT_REG] = n / d;
++                } else {
++                    uint32_t q;
++                    if (d != recip_d) {
++                        recip_d = d;
++                        recip_m = (uint32_t)(0x100000000ULL / d);
++                    }
++                    q = (uint32_t)(((uint64_t)n * recip_m) >> 32); /* true quotient or one less */
++                    if (n - q * d >= d)
++                        ++q;
++                    vi->regs[VI_CURRENT_REG] = q;
++                }
++            }
++#else
+             vi->regs[VI_CURRENT_REG] = (vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG])) / vi->count_per_scanline;
++#endif
+ 
+             /* wrap around VI_CURRENT_REG if needed */
+             if (vi->regs[VI_CURRENT_REG] >= vi->regs[VI_V_SYNC_REG])
 diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
 index 6a90cf0..3e2f1f0 100644
 --- a/mupen64plus-core/src/main/rom.c
