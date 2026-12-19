@@ -107,6 +107,7 @@ extern "C" bool ctr64_render_skip; /* frameskip.c */
 extern "C" unsigned ctr64_frames_healed; /* frameskip.c: skipped buffers given the last picture */
 extern "C" bool ctr64_frameskip_present(bool stale);
 extern "C" int ctr64_aspect_applied(void);
+extern "C" void ctr64_vtrace(u32 type, u32 a, u32 b, u32 c, u32 d);
 
 extern "C" bool ctr64_frame_cleared, ctr64_frame_fbtex, ctr64_frame_drew; /* frameskip.c */
 extern "C" unsigned ctr64_fb_copies;
@@ -1254,6 +1255,7 @@ public:
     void previewAspect(int aspect, int sourceAspect);
     int m_previewSourceAspect = -1;
     void endVI();
+    void drawSnap(); /* dev switch drawsnap.txt */
     bool skipDraw(bool clear = false);
     void healSkipped(Tex &c);
     void healForRead(Tex *t) {
@@ -1908,6 +1910,7 @@ void ContextImplPica::clearColorBuffer(f32 r, f32 g, f32 b, f32 a)
     m_enScissor = true;
     const u32 rgba = pica_rgba8(to_u8(r), to_u8(g), to_u8(b), to_u8(a));
     if (m_drawFbo == 0) { /* done with the first window draw kept (skipDraw) or at the present */
+        ctr64_vtrace(11, ctr64_video_frames + 1, rgba, 0, 0);
         m_winClear = true;
         m_winClearColor = rgba;
         return;
@@ -5050,7 +5053,10 @@ bool ContextImplPica::setupCombiner(bool rect)
                 ref = 0.5f;
         } else if (cycle != G_CYC_FILL && (gDP.otherMode.alphaCompare & G_AC_THRESHOLD)) {
             ref = gDP.blendColor.a;
-            greater = true;
+            /* angrylion passes alpha >= threshold; GREATER only at threshold 0 (the Gauntlet
+             * case above). With GREATER, a threshold of 255 dropped every opaque texel:
+             * Doraemon's alpha-tested trees (blend alpha 1.0) vanished. */
+            greater = ref <= 0.0f;
             test_alpha1 = true;
             if (cvg_alpha) {
                 if (0.125f < ref)
@@ -5204,6 +5210,9 @@ void ContextImplPica::flushRectBatch()
 void ContextImplPica::drawTriangles(const Context::DrawTriangleParameters &p)
 {
     flushRectBatch();
+    if (m_drawFbo == 0)
+        ctr64_vtrace(12, ctr64_video_frames + 1, 0, p.verticesCount, gDP.colorImage.address);
+    drawSnap();
     DrawTimer timer;
     /* Render-state groups, not assumed scene objects: compare models, blended
      * geometry, primitive-depth passes and decals with the opt-in profiler. */
@@ -6003,6 +6012,9 @@ GVtx *ContextImplPica::applyPolyOffset(GVtx *v, u32 &count, const u16 *idx, u32 
 void ContextImplPica::drawRects(const Context::DrawRectParameters &p)
 {
     DrawTimer timer;
+    if (m_drawFbo == 0)
+        ctr64_vtrace(12, ctr64_video_frames + 1, 1, p.verticesCount, gDP.colorImage.address);
+    drawSnap();
     CRUMB("gfx: drawRects");
     /* a fill or rectangle over the whole N64 frame buffer redraws it (frameskip.c) */
     if (g_settings.frameskip != 0 && p.vertices && p.verticesCount && m_kind == Kind::Combiner && m_drawFbo != 0 && !ctr64_frame_cleared) {
@@ -6650,6 +6662,43 @@ static void write_tga(const Tex &t0, const char *path, bool is_turned = false, b
     CRUMB("dump: done");
 }
 
+/* Development aid: sdmc:/3ds/ctr64/drawsnap.txt "<swap> <i> [<i> ...]": in the frame presented by
+ * that swap (drawlog.txt numbering), the N64 frame buffer being drawn is written before draw i
+ * (0-based, triangles and rectangles in drawlog order) to sdmc:/3ds/ctr64/snap_<swap>_<i>.tga.
+ * One run shows which draw changes the picture (tools/trace/PLAN.md). */
+void ContextImplPica::drawSnap()
+{
+    static int state = -1; /* -1 not read, 0 off, 1 on */
+    static u32 swap, list[32], nlist, seen_swap, idx;
+    if (state < 0) {
+        state = 0;
+        if (FILE *f = fopen("sdmc:/3ds/ctr64/drawsnap.txt", "r")) {
+            if (fscanf(f, "%lu", &swap) == 1) {
+                while (nlist < 32 && fscanf(f, "%lu", &list[nlist]) == 1)
+                    nlist++;
+                state = nlist > 0;
+            }
+            fclose(f);
+        }
+    }
+    if (!state || g_swap_count != swap)
+        return;
+    if (seen_swap != g_swap_count) {
+        seen_swap = g_swap_count;
+        idx = 0;
+    }
+    const u32 i = idx++;
+    for (u32 k = 0; k < nlist; k++)
+        if (list[k] == i && m_drawFbo != 0) {
+            flushRectBatch();
+            pica_flush();
+            pica_wait_idle();
+            char path[64];
+            snprintf(path, sizeof(path), "sdmc:/3ds/ctr64/snap_%lu_%lu.tga", swap, i);
+            if (Tex *c = tex(drawFbo().color))
+                write_tga(*c, path);
+        }
+}
 void ContextImplPica::previewAspect(int aspect, int sourceAspect)
 {
     if (!m_winRot) return;
@@ -6676,6 +6725,7 @@ void ContextImplPica::redrawWindow()
 
 void ContextImplPica::present()
 {
+    ctr64_vtrace(10, ctr64_video_frames + 1, m_winRot ? 1u : 0u, 0, 0);
     flushRectBatch();
     if (!m_wantPot.empty()) {
         ensureFrame();
@@ -6765,6 +6815,7 @@ void ContextImplPica::endVI()
 {
     flushRectBatch();
     const u32 vi = ++ctr64_video_frames;
+    ctr64_vtrace(9, vi, 0, 0, 0);
     g_swap_count = vi + 1;
     if (m_zPassMode && ++m_zPassAge > 4) /* the second pass comes in the same game frame */
         m_zPassMode = 0;

@@ -1265,6 +1265,10 @@ void core_host_unload(void)
         extern void ctr64_emu_stop(void);
         ctr64_emu_stop();
     }
+    {
+        extern void ctr64_vtrace_dump(void); /* vtrace.c: dev switch vtrace.txt */
+        ctr64_vtrace_dump();
+    }
     srm_flush(true);
     core_host_rb_save();
     free(H.srm_shadow);

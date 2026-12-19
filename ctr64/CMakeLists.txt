@@ -32,6 +32,7 @@ add_executable(ctr64
   src/rom_browser.c
   src/boxart.c
   src/border.c
+  src/vtrace.c
   src/vru.c
   src/vru_rec.c
   src/vru_model.S

@@ -75,6 +75,7 @@ u32 __ctru_linear_heap_size = 16 * 1024 * 1024;
 #define XRES_BYTES (8u * 1024 * 1024)
 #define XRES_MIN_HEAP (54u * 1024 * 1024)
 #define XRES_ROM_MAX (32 * 1024 * 1024) /* bigger ROMs (Paper Mario) need the reserve as heap */
+#define AA_HEAP_ROOM (32u * 1024 * 1024) /* heap above the ROM that needs no reserve (bigmem: 96 MB heap) */
 extern u32 __ctru_heap, __ctru_heap_size, __ctru_linear_heap;
 extern char *fake_heap_start, *fake_heap_end;
 /* heap setup for start.log: room, heap asked, linear asked, last heap / linear refusal, libctru split */
@@ -240,9 +241,14 @@ void ctr64_mem_prepare(long rom_bytes, const char *game_id)
      * has left. Without the reserve Pokemon Stadium (Germany) drew its menus but showed black
      * (HW 2026-11-28). The country code is the 4th character of the game id. */
     const bool pal = game_id && game_id[3] && strchr("DFHILPSUWXY", game_id[3]);
-    const bool want = ((ctr64_setting_aa && ctr64_setting_fb_emulation) || pal) && rom_bytes <= XRES_ROM_MAX && !hungry;
-    g_aa_excluded = rom_bytes > XRES_ROM_MAX || hungry;
-    g_heap_hungry = hungry;
+    /* The bigmem CIA (New 3DS 178 MB mode) has a 96 MB main heap besides the reserve (the rest is
+     * linear heap): the ROM plus AA_HEAP_ROOM fits without lending the reserve, so big ROMs and the
+     * heap-hungry games keep anti-aliasing there (Majora's Mask: 32 + ~26 MB; Paper Mario 40 + ~20). */
+    const bool roomy = (u32)rom_bytes + AA_HEAP_ROOM <= __ctru_heap_size;
+    const bool excluded = !roomy && (rom_bytes > XRES_ROM_MAX || hungry);
+    const bool want = ((ctr64_setting_aa && ctr64_setting_fb_emulation) || pal) && !excluded;
+    g_aa_excluded = excluded;
+    g_heap_hungry = hungry && !roomy;
     u32 addr;
 
     if (!g_xres)
