@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <zlib.h>
 
 extern char ctr64_rs_md5[33]; /* rom_stream.c */
@@ -1256,6 +1257,64 @@ void core_host_run_frame(void)
         pokes_apply(ctr64_vi_count);
 }
 
+/* The translated-code files (<data dir>/jit/<ROM id>.jit, one per game played) together stay under
+ * JIT_CACHE_CAP: after a save, the files of the games played longest ago go first. The one just
+ * written is kept. Each file is the game's next start, not data: a deleted one is rebuilt. */
+#define JIT_CACHE_CAP (96u << 20)
+#define JIT_CACHE_MAX_FILES 512
+static void jit_cache_trim(const char *keep)
+{
+    char dir[300];
+    snprintf(dir, sizeof(dir), "%s/jit", H.data_dir);
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    typedef struct { char name[96]; u32 size; u64 mtime; } JitFile;
+    JitFile *f = malloc(sizeof(JitFile) * JIT_CACHE_MAX_FILES);
+    if (!f) {
+        closedir(d);
+        return;
+    }
+    unsigned n = 0;
+    u64 total = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < JIT_CACHE_MAX_FILES) {
+        const size_t len = strlen(e->d_name);
+        if (len < 5 || len >= sizeof(f[0].name) || strcmp(e->d_name + len - 4, ".jit"))
+            continue;
+        char path[420];
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(path, &st))
+            continue;
+        strcpy(f[n].name, e->d_name);
+        f[n].size = (u32)st.st_size;
+        f[n].mtime = 0;
+        archive_getmtime(path, &f[n].mtime);
+        total += f[n].size;
+        n++;
+    }
+    closedir(d);
+    unsigned removed = 0;
+    while (total > JIT_CACHE_CAP) {
+        int oldest = -1;
+        for (unsigned i = 0; i < n; i++)
+            if (f[i].size && strcmp(f[i].name, keep) && (oldest < 0 || f[i].mtime < f[oldest].mtime))
+                oldest = (int)i;
+        if (oldest < 0)
+            break;
+        char path[420];
+        snprintf(path, sizeof(path), "%s/%s", dir, f[oldest].name);
+        remove(path);
+        total -= f[oldest].size;
+        f[oldest].size = 0;
+        removed++;
+    }
+    if (H.log && removed)
+        fprintf(H.log, "jit cache: removed %u old files, %u KB left\n", removed, (unsigned)(total >> 10));
+    free(f);
+}
+
 void core_host_unload(void)
 {
     if (!H.loaded)
@@ -1284,6 +1343,9 @@ void core_host_unload(void)
             fprintf(H.log, "jit cache: restored %u blocks at start (result %u); saved %d blocks (%u KB) in %u ms\n",
                     ctr64_pcache_stat[0], ctr64_pcache_stat[3], (int)ctr64_pcache_stat[1], ctr64_pcache_stat[2],
                     ctr64_pcache_ms);
+        char keep[96];
+        snprintf(keep, sizeof(keep), "%s.jit", H.rom_id);
+        jit_cache_trim(keep);
     }
     vru_shutdown();
     ctr64_gfx_async_stop();

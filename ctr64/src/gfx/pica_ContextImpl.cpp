@@ -6712,10 +6712,8 @@ void ContextImplPica::previewAspect(int aspect, int sourceAspect)
     if (!snapshot) return;
     if (copied) pica_texture_flush_cache();
     if (m_previewSourceAspect < 0) m_previewSourceAspect = sourceAspect;
-    const bool centered43 = (m_previewSourceAspect == 0 || m_previewSourceAspect == 3);
-    const bool dst43 = (aspect == 0 || aspect == 3 || video_lcd() == GFX_BOTTOM);
-    video_preview_rotated(snapshot, pot(c->tw), pot(c->th), centered43 ? 40 : 0,
-                          centered43 ? 320 : 400, dst43 ? 320 : 400);
+    video_preview_rotated(snapshot, pot(c->tw), pot(c->th), m_previewSourceAspect == 0 ? 40 : 0,
+                          m_previewSourceAspect == 0 ? 320 : 400, aspect == 0 || video_lcd() == GFX_BOTTOM ? 320 : 400);
 }
 
 void ContextImplPica::redrawWindow()
@@ -6801,8 +6799,7 @@ void ContextImplPica::present()
         return;
     }
     pica_texture_flush_cache();
-    video_draw_fullscreen(c->data, c->tw, c->th, GPU_RGBA8, c->w, c->h, false,
-                          g_settings.screen_filter != FILTER_SHARP && ctr64_aspect_applied() != 3);
+    video_draw_fullscreen(c->data, c->tw, c->th, GPU_RGBA8, c->w, c->h, false, g_settings.screen_filter != FILTER_SHARP);
     video_draw_scanlines(video_screen(), g_settings.scanlines);
     video_draw_borders(video_screen());
     video_present();

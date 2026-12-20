@@ -79,8 +79,7 @@ bool ctr64_legacy_layout(void)
 
 void settings_publish(void)
 {
-    if (g_settings.bottom_game && g_settings.aspect != ASPECT_43 && g_settings.aspect != ASPECT_PIXEL)
-        g_settings.aspect = ASPECT_43;
+    if (g_settings.bottom_game) g_settings.aspect = ASPECT_43;
     const bool legacy_layout = ctr64_legacy_layout();
     ctr64_setting_fb_copy = legacy_layout ? 0 : g_settings.fb_copy;
     ctr64_setting_fb_emulation = legacy_layout ? 0 : g_settings.fb_emulation;
@@ -255,6 +254,7 @@ void settings_load(const char *path)
     if (!f)
         return;
     char line[128];
+    bool pixel_aspect = false; /* 0.9.6 1:1 Pixel (aspect=3), removed: now 4:3 with the Sharp filter */
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *eq = strchr(line, '=');
@@ -299,8 +299,10 @@ void settings_load(const char *path)
             s->scanline_dir = clampi(atoi(v), 0, SCANDIR_COUNT - 1);
         else if (!strcmp(k, "bottom_game"))
             s->bottom_game = atoi(v) != 0;
-        else if (!strcmp(k, "aspect"))
-            s->aspect = clampi(atoi(v), 0, ASPECT_COUNT - 1);
+        else if (!strcmp(k, "aspect")) {
+            pixel_aspect = atoi(v) == 3;
+            s->aspect = pixel_aspect ? ASPECT_43 : clampi(atoi(v), 0, ASPECT_COUNT - 1);
+        }
         else if (!strcmp(k, "borders"))
             s->border = clampi(atoi(v), 0, BORDER_COUNT - 1);
         else if (!strcmp(k, "vertical_carousel"))
@@ -315,8 +317,9 @@ void settings_load(const char *path)
             ctrl_parse(s, k, v);
     }
     fclose(f);
-    if (g_settings.bottom_game && g_settings.aspect != ASPECT_43 && g_settings.aspect != ASPECT_PIXEL)
-        g_settings.aspect = ASPECT_43;
+    if (pixel_aspect)
+        g_settings.screen_filter = FILTER_SHARP;
+    if (g_settings.bottom_game) g_settings.aspect = ASPECT_43;
 }
 
 bool settings_save(const char *path)

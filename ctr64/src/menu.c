@@ -432,11 +432,10 @@ static void list_item(int i, const char **label, char *v, size_t vn, bool *dim)
                  !g_no_game && video_is_wide() && g_settings.bottom_game ? " *" : "");
         break;
     case V_ASPECT: {
-        static const char *const as[] = {"4:3", "Stretch", "Widescreen", "1:1 Pixel"};
+        static const char *const as[] = {"4:3", "Stretch", "Widescreen"};
         *label = "Aspect ratio";
-        const int a = (g_settings.bottom_game && g_settings.aspect != ASPECT_PIXEL) ? ASPECT_43 : g_settings.aspect;
-        snprintf(v, vn, "%s", as[a]);
-        *dim = false;
+        snprintf(v, vn, "%s", as[g_settings.bottom_game ? ASPECT_43 : g_settings.aspect]);
+        *dim = g_settings.bottom_game;
         break;
     }
     case V_BORDER: {
@@ -1006,7 +1005,7 @@ static bool change(int i, int dir)
             s->scanline_dir = (s->scanline_dir + (dir ? dir : 1) + SCANDIR_COUNT) % SCANDIR_COUNT;
         } else if (i == V_GAME_SCREEN) {
             s->bottom_game = !s->bottom_game;
-            if (s->bottom_game && s->aspect != ASPECT_PIXEL) s->aspect = ASPECT_43;
+            if (s->bottom_game) s->aspect = ASPECT_43;
             settings_publish();
             if (!g_no_game && !video_is_wide()) {
                 extern void ctr64_gfx_drain(void);
@@ -1020,11 +1019,8 @@ static bool change(int i, int dir)
                 g_repaint = true;
             }
         } else if (i == V_ASPECT) {
-            if (s->bottom_game) {
-                s->aspect = (s->aspect == ASPECT_PIXEL) ? ASPECT_43 : ASPECT_PIXEL;
-            } else {
-                s->aspect = (s->aspect + (dir ? dir : 1) + ASPECT_COUNT) % ASPECT_COUNT;
-            }
+            if (s->bottom_game) return false;
+            s->aspect = (s->aspect + (dir ? dir : 1) + ASPECT_COUNT) % ASPECT_COUNT;
             settings_publish();
             if (!g_no_game) {
                 extern void ctr64_gfx_drain(void);

@@ -1049,7 +1049,7 @@ index fe42b7f..3498378 100644
  	f32 getScaleY() const { return m_scaleY; }
  	f32 getAdjustScale() const { return m_adjustScale; }
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 68cf2bf..bcf3af1 100644
+index 68cf2bf..d2d5797 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
 @@ -1,3 +1,4 @@
@@ -1057,7 +1057,7 @@ index 68cf2bf..bcf3af1 100644
  #include <assert.h>
  #include <math.h>
  #include <algorithm>
-@@ -31,6 +32,26 @@
+@@ -31,6 +32,14 @@
  using namespace std;
  using namespace graphics;
  
@@ -1067,24 +1067,12 @@ index 68cf2bf..bcf3af1 100644
 + * (gDP.cpp), which does not count as picture content for early presents (VI.cpp) */
 +u32 ctr64_drawSeq;
 +bool ctr64_inFill;
-+extern "C" int ctr64_aspect_applied(void);
-+/* 1:1 Pixel: the picture's width in N64 screen pixels (320 a line), not frame buffer pixels. The
-+ * VI scales the buffer horizontally by VI_X_SCALE (2.10 fixed point, buffer pixels per 640-dot
-+ * pixel): WCW/nWo Revenge draws ~236 pixels wide that the VI stretches to the full line, shown
-+ * unscaled it was squeezed. 320 (0x200) and 640 (0x400) wide buffers keep their sizes. */
-+static s32 ctr64_pixel_width(s32 srcW)
-+{
-+	const u32 xs = *REG.VI_X_SCALE & 0xFFF;
-+	if (xs == 0)
-+		return srcW;
-+	return static_cast<s32>((static_cast<u32>(srcW) * 512u + xs / 2) / xs);
-+}
 +#endif
 +
  FrameBuffer::FrameBuffer()
  	: m_copyFBO(ObjectHandle::defaultFramebuffer)
  	, m_ColorBufferFBO(0)
-@@ -94,6 +115,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
+@@ -94,6 +103,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
  	_initFrameBufferTexture(m_startAddress, _width, _height, m_scale, _format, _size, _pTexture);
  }
  
@@ -1095,7 +1083,7 @@ index 68cf2bf..bcf3af1 100644
  static
  void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32 _t, bool _multisampling)
  {
-@@ -107,6 +132,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -107,6 +120,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  	initParams.height = _pTexture->height;
  	if (_pTexture->size > G_IM_SIZ_8b) {
  		initParams.internalFormat = fbTexFormat.colorInternalFormat;
@@ -1105,7 +1093,7 @@ index 68cf2bf..bcf3af1 100644
  		initParams.format = fbTexFormat.colorFormat;
  		initParams.dataType = fbTexFormat.colorType;
  	} else {
-@@ -115,6 +143,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -115,6 +131,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  		initParams.dataType = fbTexFormat.monochromeType;
  	}
  	gfxContext.init2DTexture(initParams);
@@ -1115,7 +1103,7 @@ index 68cf2bf..bcf3af1 100644
  
  	if (!_multisampling) {
  		Context::TexParameters texParams;
-@@ -146,6 +177,10 @@ bool FrameBuffer::isAuxiliary() const
+@@ -146,6 +165,10 @@ bool FrameBuffer::isAuxiliary() const
  	return m_width != VI.width || m_size < G_IM_SIZ_16b;
  }
  
@@ -1126,7 +1114,7 @@ index 68cf2bf..bcf3af1 100644
  void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
  {
  	m_startAddress = _address;
-@@ -161,6 +196,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
+@@ -161,6 +184,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
  	} else {
  		m_scale = std::max(dwnd().getScaleX(), 1.0f);
  	}
@@ -1151,7 +1139,7 @@ index 68cf2bf..bcf3af1 100644
  	m_cfb = _cfb;
  	m_cleared = false;
  	m_fingerprint = false;
-@@ -190,6 +243,9 @@ void FrameBuffer::updateEndAddress()
+@@ -190,6 +231,9 @@ void FrameBuffer::updateEndAddress()
  {
  	const u32 height = max(1U, m_height);
  	m_endAddress = min(RDRAMSize, m_startAddress + (((m_width * height) << m_size >> 1) - 1));
@@ -1161,7 +1149,7 @@ index 68cf2bf..bcf3af1 100644
  }
  
  inline
-@@ -210,8 +266,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
+@@ -210,8 +254,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
  	m_clearParams.lrx = _lrx;
  	m_clearParams.uly = _uly;
  	m_clearParams.lry = _lry;
@@ -1178,7 +1166,7 @@ index 68cf2bf..bcf3af1 100644
  void FrameBuffer::copyRdram()
  {
  	const u32 stride = m_width << m_size >> 1;
-@@ -239,10 +303,17 @@ void FrameBuffer::copyRdram()
+@@ -239,10 +291,17 @@ void FrameBuffer::copyRdram()
  				pData[start++] = 0;
  		}
  		m_fingerprint = true;
@@ -1196,7 +1184,7 @@ index 68cf2bf..bcf3af1 100644
  }
  
  void FrameBuffer::setDirty()
-@@ -251,6 +322,9 @@ void FrameBuffer::setDirty()
+@@ -251,6 +310,9 @@ void FrameBuffer::setDirty()
  	m_RdramCopy.clear();
  }
  
@@ -1206,7 +1194,7 @@ index 68cf2bf..bcf3af1 100644
  bool FrameBuffer::isValid(bool _forceCheck) const
  {
  	if (!_forceCheck) {
-@@ -272,6 +346,54 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -272,6 +334,54 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
  		const u32 * dst = pData + start;
  		u32 wrongPixels = 0;
@@ -1261,7 +1249,7 @@ index 68cf2bf..bcf3af1 100644
  		for (s32 y = m_clearParams.uly; y < lry; ++y) {
  			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
  				if ((dst[x] & 0xFFFEFFFE) != testColor)
-@@ -280,6 +402,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -280,6 +390,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  			dst += ci_width_in_dwords;
  		}
  		return wrongPixels < (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
@@ -1269,7 +1257,7 @@ index 68cf2bf..bcf3af1 100644
  	} else if (m_fingerprint) {
  			//check if our fingerprint is still there
  			u32 start = m_startAddress >> 2;
-@@ -293,11 +416,56 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -293,11 +404,56 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 size_dwords = size >> 2;
  		u32 start = m_startAddress >> 2;
  		u32 wrongPixels = 0;
@@ -1326,7 +1314,7 @@ index 68cf2bf..bcf3af1 100644
  	}
  	return true; // No data to decide
  }
-@@ -471,6 +639,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
+@@ -471,6 +627,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
  	const bool getDepthTexture = m_isDepthBuffer &&
  								 gDP.colorImage.address == gDP.depthImageAddress &&
  								 m_pDepthBuffer != nullptr &&
@@ -1339,7 +1327,7 @@ index 68cf2bf..bcf3af1 100644
  								 (config.generalEmulation.hacks & hack_ZeldaMM) == 0;
  	CachedTexture *pTexture = getDepthTexture ? m_pDepthBuffer->m_pDepthBufferTexture : m_pTexture;
  
-@@ -650,6 +824,12 @@ void FrameBufferList::init()
+@@ -650,6 +812,12 @@ void FrameBufferList::init()
  void FrameBufferList::destroy() {
  	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  	m_list.clear();
@@ -1352,7 +1340,7 @@ index 68cf2bf..bcf3af1 100644
  	m_pCurrent = nullptr;
  	m_pCopy = nullptr;
  	m_overscan.destroy();
-@@ -668,6 +848,11 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
+@@ -668,6 +836,11 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
  		m_pCurrent->m_cfb = false;
  		m_pCurrent->m_changed = true;
  		m_pCurrent->m_copiedToRdram = false;
@@ -1364,7 +1352,7 @@ index 68cf2bf..bcf3af1 100644
  	}
  }
  
-@@ -687,22 +872,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
+@@ -687,22 +860,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_list.back().m_FBO);
  }
  
@@ -1427,7 +1415,7 @@ index 68cf2bf..bcf3af1 100644
  }
  
  inline
-@@ -731,15 +956,27 @@ void FrameBufferList::removeIntersections()
+@@ -731,15 +944,27 @@ void FrameBufferList::removeIntersections()
  		if (iter->m_startAddress <= m_pCurrent->m_startAddress && iter->m_endAddress >= m_pCurrent->m_startAddress) { // [  {  ]
  			if (isOverlapping(&(*iter), m_pCurrent)) {
  				iter->m_endAddress = m_pCurrent->m_startAddress - 1;
@@ -1455,7 +1443,7 @@ index 68cf2bf..bcf3af1 100644
  		}
  	} while (iter != m_list.begin());
  }
-@@ -757,6 +994,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
+@@ -757,6 +982,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
  	if (m_pCurrent == nullptr)
  		return;
  	m_pCurrent->updateEndAddress();
@@ -1465,7 +1453,7 @@ index 68cf2bf..bcf3af1 100644
  	removeIntersections();
  }
  
-@@ -767,10 +1007,18 @@ void FrameBufferList::_createScreenSizeBuffer()
+@@ -767,10 +995,18 @@ void FrameBufferList::_createScreenSizeBuffer()
  	m_list.emplace_front();
  	FrameBuffer & buffer = m_list.front();
  	buffer.init(VI.width * 2, G_IM_FMT_RGBA, G_IM_SIZ_16b, static_cast<u16>(VI.width), false);
@@ -1484,7 +1472,7 @@ index 68cf2bf..bcf3af1 100644
  	if (_width > 640)
  		return;
  
-@@ -799,6 +1047,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -799,6 +1035,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		bPrevIsDepth = m_pCurrent->m_isDepthBuffer;
  		m_pCurrent->m_readable = true;
  		m_pCurrent->updateEndAddress();
@@ -1494,7 +1482,7 @@ index 68cf2bf..bcf3af1 100644
  
  		if (!m_pCurrent->m_isDepthBuffer &&
  			!m_pCurrent->m_copiedToRdram &&
-@@ -812,12 +1063,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -812,12 +1051,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		removeIntersections();
  	}
  
@@ -1524,7 +1512,7 @@ index 68cf2bf..bcf3af1 100644
  
  	auto isSubBuffer = [_address, _width, _size, &wnd](const FrameBuffer * _pBuffer) -> bool
  	{
-@@ -861,14 +1129,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -861,14 +1117,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  				return;
  			} else if (isOverlappingBuffer(m_pCurrent)) {
  				m_pCurrent->m_endAddress = _address - 1;
@@ -1571,7 +1559,7 @@ index 68cf2bf..bcf3af1 100644
  			removeBuffer(m_pCurrent->m_startAddress);
  			m_pCurrent = nullptr;
  		} else {
-@@ -897,6 +1197,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -897,6 +1185,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		FrameBuffer & buffer = m_list.front();
  		buffer.init(_address, _format, _size, _width, _cfb);
  		m_pCurrent = &buffer;
@@ -1586,7 +1574,7 @@ index 68cf2bf..bcf3af1 100644
  		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
  		if (_cfb)
  			m_pCurrent->copyRdram();
-@@ -945,6 +1253,9 @@ void FrameBufferList::removeAux()
+@@ -945,6 +1241,9 @@ void FrameBufferList::removeAux()
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1596,7 +1584,7 @@ index 68cf2bf..bcf3af1 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -960,6 +1271,9 @@ void FrameBufferList::removeBuffer(u32 _address )
+@@ -960,6 +1259,9 @@ void FrameBufferList::removeBuffer(u32 _address )
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			m_list.erase(iter);
@@ -1606,7 +1594,7 @@ index 68cf2bf..bcf3af1 100644
  			return;
  		}
  }
-@@ -974,6 +1288,9 @@ void FrameBufferList::removeBuffers(u32 _width)
+@@ -974,6 +1276,9 @@ void FrameBufferList::removeBuffers(u32 _width)
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1616,7 +1604,7 @@ index 68cf2bf..bcf3af1 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -1101,18 +1418,54 @@ void FrameBufferList::_renderScreenSizeBuffer()
+@@ -1101,15 +1406,31 @@ void FrameBufferList::_renderScreenSizeBuffer()
  	blitParams.srcY0 = srcCoord[3];
  	blitParams.srcX1 = srcCoord[2];
  	blitParams.srcY1 = srcCoord[1];
@@ -1648,30 +1636,7 @@ index 68cf2bf..bcf3af1 100644
  	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
  		textureParameters::FILTER_LINEAR :
  		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
-+#ifdef __3DS__
-+	if (ctr64_aspect_applied() == 3) {
-+		const s32 srcW = abs(blitParams.srcX1 - blitParams.srcX0);
-+		const s32 srcH = abs(blitParams.srcY1 - blitParams.srcY0);
-+		s32 pw = srcW > 0 ? ctr64_pixel_width(srcW) : static_cast<s32>(wndWidth);
-+		s32 ph = srcH > 0 ? srcH : static_cast<s32>(wndHeight);
-+		if (screenWidth == 800 && pw <= 400)
-+			pw *= 2;
-+		while (pw > static_cast<s32>(screenWidth)) pw = (pw + 1) / 2;
-+		while (ph > static_cast<s32>(screenHeight)) ph = (ph + 1) / 2;
-+		const s32 px = (static_cast<s32>(screenWidth) - pw) / 2;
-+		const s32 py = (static_cast<s32>(screenHeight) - ph) / 2 + static_cast<s32>(wndHeightOffset);
-+		blitParams.dstX0 = px;
-+		blitParams.dstY0 = py;
-+		blitParams.dstX1 = px + pw;
-+		blitParams.dstY1 = py + ph;
-+		blitParams.filter = (srcW > pw || srcH > ph) ?
-+			textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
-+	}
-+#endif
- 	blitParams.mask = blitMask::COLOR_BUFFER;
- 	blitParams.tex[0] = pBufferTexture;
- 	blitParams.combiner = downscale ? CombinerInfo::get().getTexrectDownscaleCopyProgram() :
-@@ -1330,13 +1683,27 @@ void FrameBufferList::OverscanBuffer::init()
+@@ -1330,13 +1651,27 @@ void FrameBufferList::OverscanBuffer::init()
  	if (m_enabled)
  		m_FBO = gfxContext.createFramebuffer();
  
@@ -1703,18 +1668,7 @@ index 68cf2bf..bcf3af1 100644
  }
  
  void FrameBufferList::OverscanBuffer::destroy()
-@@ -1443,6 +1810,10 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
- 	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
- 		textureParameters::FILTER_LINEAR :
- 		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
-+#ifdef __3DS__
-+	if (ctr64_aspect_applied() == 3 && !downscale)
-+		blitParams.filter = textureParameters::FILTER_NEAREST;
-+#endif
- 	if (config.frameBufferEmulation.copyDepthToMainDepthBuffer != 0) {
- 		blitParams.tex[1] = m_pDepthTexture;
- 		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectColorAndDepthDownscaleCopyProgram() :
-@@ -1464,6 +1835,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
+@@ -1464,6 +1799,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
  
  void FrameBufferList::renderBuffer()
  {
@@ -1722,7 +1676,7 @@ index 68cf2bf..bcf3af1 100644
  	if (g_debugger.isDebugMode()) {
  		g_debugger.draw();
  		return;
-@@ -1476,6 +1848,7 @@ void FrameBufferList::renderBuffer()
+@@ -1476,6 +1812,7 @@ void FrameBufferList::renderBuffer()
  
  	RdpUpdateResult rdpRes;
  	if (!m_rdpUpdate.update(rdpRes)) {
@@ -1730,7 +1684,7 @@ index 68cf2bf..bcf3af1 100644
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
  		dwnd().swapBuffers();
-@@ -1485,8 +1858,11 @@ void FrameBufferList::renderBuffer()
+@@ -1485,8 +1822,11 @@ void FrameBufferList::renderBuffer()
  	}
  
  	FrameBuffer *pBuffer = findBuffer(rdpRes.vi_origin);
@@ -1743,34 +1697,7 @@ index 68cf2bf..bcf3af1 100644
  	pBuffer->m_isMainBuffer = true;
  	m_overscan.setInputBuffer(pBuffer);
  
-@@ -1618,6 +1994,26 @@ void FrameBufferList::renderBuffer()
- 	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
- 		textureParameters::FILTER_LINEAR :
- 		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
-+#ifdef __3DS__
-+	if (ctr64_aspect_applied() == 3) {
-+		const s32 srcW = abs(blitParams.srcX1 - blitParams.srcX0);
-+		const s32 srcH = abs(blitParams.srcY1 - blitParams.srcY0);
-+		s32 pw = ctr64_pixel_width(srcW);
-+		s32 ph = srcH;
-+		if (blitParams.dstWidth == 800 && pw <= 400)
-+			pw *= 2;
-+		while (pw > static_cast<s32>(blitParams.dstWidth)) pw = (pw + 1) / 2;
-+		while (ph > static_cast<s32>(blitParams.dstHeight)) ph = (ph + 1) / 2;
-+		const s32 px = (static_cast<s32>(blitParams.dstWidth) - pw) / 2;
-+		const s32 py = (static_cast<s32>(blitParams.dstHeight) - ph) / 2;
-+		blitParams.dstX0 = px;
-+		blitParams.dstY0 = py;
-+		blitParams.dstX1 = px + pw;
-+		blitParams.dstY1 = py + ph;
-+		blitParams.filter = (srcW > pw || srcH > ph) ?
-+			textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
-+	}
-+#endif
- 	if (config.frameBufferEmulation.copyDepthToMainDepthBuffer != 0) {
- 		blitParams.tex[1] = pBuffer->m_pDepthTexture;
- 		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectColorAndDepthDownscaleCopyProgram() :
-@@ -1631,7 +2027,7 @@ void FrameBufferList::renderBuffer()
+@@ -1631,7 +1971,7 @@ void FrameBufferList::renderBuffer()
  	blitParams.readBuffer = readBuffer;
  	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
  
@@ -1779,7 +1706,7 @@ index 68cf2bf..bcf3af1 100644
  
  	if (pNextBuffer != nullptr) {
  		pNextBuffer->m_isMainBuffer = true;
-@@ -1711,12 +2107,31 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
+@@ -1711,12 +2051,31 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
  	dst += static_cast<u32>(uly) * ci_width_in_dwords;
  	if (!isMemoryWritable(dst, lowerBound - gDP.colorImage.address))
  		return;
@@ -1811,7 +1738,7 @@ index 68cf2bf..bcf3af1 100644
  
  	m_pCurrent->setBufferClearParams(gDP.fillColor.color, ulx, uly, lrx, lry);
  }
-@@ -1808,3 +2223,64 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
+@@ -1808,3 +2167,64 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
  	_scaleX = 1.0f / f32(bufferWidth);
  	_scaleY = 1.0f / f32(bufferHeight);
  }
@@ -6846,7 +6773,7 @@ index 8e3d81e..5631e74 100644
  
  #ifdef ANDROID
 diff --git a/custom/GLideN64/mupenplus/Config_mupenplus.cpp b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
-index fb51f34..9e26a59 100644
+index fb51f34..2698fa6 100644
 --- a/custom/GLideN64/mupenplus/Config_mupenplus.cpp
 +++ b/custom/GLideN64/mupenplus/Config_mupenplus.cpp
 @@ -11,6 +11,8 @@
@@ -6900,7 +6827,7 @@ index fb51f34..9e26a59 100644
  
  	config.generalEmulation.hacks = hacks;
  
-@@ -230,5 +252,110 @@ extern "C" void Config_LoadConfig()
+@@ -230,5 +252,114 @@ extern "C" void Config_LoadConfig()
  		LoadCustomSettings(false);
  	}
  
@@ -6954,6 +6881,10 @@ index fb51f34..9e26a59 100644
 +				config.frameBufferEmulation.copyToRDRAM = Config::ctDoubleBuffer;
 +			if (memcmp(RSP.romname, "\xCC\xA7\xD0\xBD\xC0 64", 8) == 0 && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable)
 +				config.frameBufferEmulation.copyToRDRAM = Config::ctSync;
++			/* Air Boarder 64 (J) reads each frame back from RDRAM right after drawing it (a buffered copy
++			 * is too late): without the copy the screen was blue/black */
++			if (memcmp(RSP.romname, "\xB4\xB1\xB0\xCE\xDE\xB0\xC0\xDE\xB0" "64", 11) == 0 && config.frameBufferEmulation.copyToRDRAM == Config::ctDisable)
++				config.frameBufferEmulation.copyToRDRAM = Config::ctSync;
 +		}
 +	}
 +	/* ctr64 video settings override the game's own (custom ini) choices */
@@ -6971,8 +6902,8 @@ index fb51f34..9e26a59 100644
 +	 * exactly half size = a 2x2 average); needs frame buffer emulation and the New 3DS heap */
 +	g_ctr64AaApplied = ctr64_setting_aa && ctr64_aa_ready() && config.frameBufferEmulation.enable != 0;
 +	config.frameBufferEmulation.nativeResFactor = g_ctr64AaApplied ? 2 : 1;
-+	static const u32 aspects[] = {Config::a43, Config::aStretch, Config::aAdjust43, Config::a43};
-+	g_ctr64AspectApplied = ctr64_setting_aspect >= 0 && ctr64_setting_aspect < 4 ? ctr64_setting_aspect : 0;
++	static const u32 aspects[] = {Config::a43, Config::aStretch, Config::aAdjust43};
++	g_ctr64AspectApplied = ctr64_setting_aspect >= 0 && ctr64_setting_aspect < 3 ? ctr64_setting_aspect : 0;
 +	config.frameBufferEmulation.aspect = aspects[g_ctr64AspectApplied];
 +#endif
 +
@@ -10135,7 +10066,7 @@ index adcae2d..64625c3 100644
      .inst 0xe7f001f0
      mov    pc, lr
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-index 1e8f261..d587ecb 100644
+index 1e8f261..00adeae 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 @@ -55,7 +55,10 @@
@@ -12658,7 +12589,7 @@ index 1e8f261..d587ecb 100644
 + *   registers they write to the mask (ctr64_r32_mat64).
 + * - The interpreter and state saves get the upper words rebuilt; afterwards the mask is computed
 + *   from the values (ctr64_r32_recompute).
-+ * Dev switch r32.txt: opt-in (off by default in 0.9.6). */
++ * On by default (off in 0.9.6, back on in 0.9.7 after fuzz and A/B tests); dev switch nor32.txt: off. */
 +int ctr64_r32_on=0;
 +static u_int ctr64_r32_wmask; /* 64-bit mode block: registers it writes (bit 0: HI/LO) */
 +unsigned ctr64_r32_stat[4];   /* guard failures, of those cleared, 64-bit copies compiled, mat64 calls */

@@ -63,9 +63,9 @@ extern int g_ctr64AspectApplied;
 extern "C" void ctr64_preview_aspect(int, int);
 extern "C" void ctr64_refresh_video(int aspect)
 {
-    static const unsigned modes[] = {Config::a43, Config::aStretch, Config::aAdjust43, Config::a43};
-    if (aspect < 0 || aspect > 3) return;
-    if (ctr64_bottom_game_applied() && aspect != 3) aspect = 0;
+    static const unsigned modes[] = {Config::a43, Config::aStretch, Config::aAdjust43};
+    if (aspect < 0 || aspect > 2) return;
+    if (ctr64_bottom_game_applied()) aspect = 0;
     const int oldAspect = g_ctr64AspectApplied;
     config.frameBufferEmulation.aspect = modes[aspect];
     g_ctr64AspectApplied = aspect;

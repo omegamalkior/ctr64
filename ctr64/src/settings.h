@@ -18,7 +18,7 @@ enum {
 /* fb_copy: the game's own setting (GLideN64's per-game ini), else GLideN64's copyToRDRAM mode */
 #define FB_COPY_GAME (-1)
 #define FB_COPY_ASYNC 2
-enum { ASPECT_43, ASPECT_STRETCH, ASPECT_WIDE, ASPECT_PIXEL, ASPECT_COUNT };
+enum { ASPECT_43, ASPECT_STRETCH, ASPECT_WIDE, ASPECT_COUNT };
 /* what fills the sides of a 4:3 picture (border.h) */
 enum { BORDER_OFF, BORDER_ART, BORDER_CONSOLE, BORDER_COUNT };
 /* final screen scaling filter (pica_ContextImpl.cpp) */

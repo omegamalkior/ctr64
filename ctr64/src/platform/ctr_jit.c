@@ -787,10 +787,11 @@ void ctr_jit_init(void *base, unsigned int size)
             fclose(js);
         }
     }
-    {   /* dev switch r32.txt: opt-in 32-bit register mode (new_dynarec.c ctr64_r32_*) */
+    {   /* 32-bit register mode (new_dynarec.c ctr64_r32_*), on by default again in 0.9.7 after a
+         * clean fuzz run and A/B tests; dev switch nor32.txt: off */
         extern int ctr64_r32_on;
-        FILE *r32 = fopen("sdmc:/3ds/ctr64/r32.txt", "r");
-        ctr64_r32_on = r32 != NULL;
+        FILE *r32 = fopen("sdmc:/3ds/ctr64/nor32.txt", "r");
+        ctr64_r32_on = r32 == NULL;
         if (r32)
             fclose(r32);
     }
