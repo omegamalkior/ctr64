@@ -275,7 +275,7 @@
       </label>
       <label class="chk">
         <input type="checkbox" id="wordSwap">
-        32-bit word-swap (for SRAM / FlashRAM)
+        32-bit word-swap (DaedalusX64 <code>.sav</code> saves and SRAM / FlashRAM)
       </label>
     </div>
     <div class="row">
@@ -377,9 +377,20 @@
     return s.includes('LEZ') || s.includes('ADLZ');
   }
 
+  // DaedalusX64 keeps save memory in 32-bit little-endian words, so its EEPROM .sav files
+  // (up to 4096 bytes) have every 4-byte word reversed; ctr64 keeps EEPROM in N64 byte order.
+  function isDaedalusEeprom(name, b) {
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    return ext === 'sav' && b.length <= 4096;
+  }
+
   function detectType(name, b) {
     const ext = (name.split('.').pop() || '').toLowerCase();
     if (b.length === SRM_SIZE || ext === 'srm') return 'srm';
+    if (isDaedalusEeprom(name, b)) {
+      const rest = b.subarray(512);
+      return (isBlank(rest, 0x00) || isBlank(rest, 0xff)) ? 'eeprom4k' : 'eeprom16k';
+    }
     if (b.length === 512) return 'eeprom4k';
     if (b.length === 2048) return 'eeprom16k';
     if (b.length === 131072) return 'flashram';
@@ -413,7 +424,7 @@
   function updatePreview() {
     if (!curBytes) return;
     const type = saveTypeEl.value;
-    const data = (wordSwapEl.checked && (type === 'sram' || type === 'flashram')) ? swap32(curBytes) : curBytes;
+    const data = (wordSwapEl.checked && type !== 'mempak') ? swap32(curBytes) : curBytes;
     hexPreview.textContent = hexDump(data, 32);
   }
 
@@ -437,10 +448,11 @@
         renderSrmExports(base);
       } else {
         saveTypeEl.value = detected;
-        const needsSwap = (detected === 'sram' || detected === 'flashram') && !looksAlreadyWordSwappedSram(curBytes);
+        const needsSwap = isDaedalusEeprom(curName, curBytes) ||
+          ((detected === 'sram' || detected === 'flashram') && !looksAlreadyWordSwappedSram(curBytes));
         wordSwapEl.checked = needsSwap;
         outNameEl.value = `${base}.srm`;
-        const warn = (curBytes.length !== 512 && curBytes.length !== 2048 && curBytes.length !== 32768 && curBytes.length !== 131072)
+        const warn = (curBytes.length !== 512 && curBytes.length !== 2048 && curBytes.length !== 32768 && curBytes.length !== 131072 && !isDaedalusEeprom(curName, curBytes))
           ? '<span class="badge badge-warn">non-standard size</span>' : '<span class="badge">auto-detected</span>';
         fileInfo.innerHTML = `Loaded <code>${curName}</code> (${curBytes.length.toLocaleString()} bytes) ${warn}`;
         toSrmCard.classList.remove('hidden');
@@ -493,7 +505,7 @@
     srm.fill(0xff, OFF_FLASH, OFF_FLASH + 131072);
 
     const type = saveTypeEl.value;
-    const payload = (wordSwapEl.checked && (type === 'sram' || type === 'flashram')) ? swap32(curBytes) : curBytes;
+    const payload = (wordSwapEl.checked && type !== 'mempak') ? swap32(curBytes) : curBytes;
     if (type === 'eeprom4k') {
       srm.set(payload.subarray(0, 512), OFF_EEPROM);
     } else if (type === 'eeprom16k') {
