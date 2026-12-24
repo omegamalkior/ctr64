@@ -368,13 +368,33 @@
   }
 
   function isMempakHeader(b) {
-    if (b.length !== 32768) return false;
+    if (b.length !== 32768 && b.length !== 131072) return false;
     return b[0] === 0x81 && b[1] === 0x01 && b[2] === 0x02 && b[3] === 0x03;
   }
 
-  function looksAlreadyWordSwappedSram(b) {
-    const s = String.fromCharCode(...b.slice(0, 16));
-    return s.includes('LEZ') || s.includes('ADLZ');
+  // Some emulators write SRAM / FlashRAM in the word-swapped order that ctr64 uses, others in N64 order.
+  // Known words at the start of a save tell which; null when there is none.
+  const SWAPPED_STARTS = [
+    [4, [0x5a, 0x21, 0x10, 0x09, 0x41, 0x44, 0x4c, 0x45]], // "ZELDA" (Ocarina of Time and its hacks)
+    [0, [0xf5, 0xde, 0x00, 0x00]],                         // Portal 64
+    [0, [0x69, 0x72, 0x61, 0x4d]],                         // "Mari" (Paper Mario)
+    [0, [0x78, 0x56, 0x34, 0x12]],                         // Mario Golf
+  ];
+  function isWordSwapped(b) {
+    const at = (data, [off, bytes]) => bytes.every((v, i) => data[off + i] === v);
+    if (SWAPPED_STARTS.some(s => at(b, s))) return true;
+    const turned = swap32(b.subarray(0, 16));
+    if (SWAPPED_STARTS.some(s => at(turned, s))) return false;
+    return null;
+  }
+
+  // a Controller Pak whose list of 16 saved games is empty
+  function isEmptyMempak(b) {
+    for (let i = 0; i < 16; i++) {
+      const page = b[0x306 + i * 32] * 256 + b[0x307 + i * 32];
+      if (page >= 5 && page < 128) return false;
+    }
+    return true;
   }
 
   // DaedalusX64 keeps save memory in 32-bit little-endian words, so its EEPROM .sav files
@@ -393,14 +413,11 @@
     }
     if (b.length === 512) return 'eeprom4k';
     if (b.length === 2048) return 'eeprom16k';
+    if (ext === 'mpk' || isMempakHeader(b)) return 'mempak';
     if (b.length === 131072) return 'flashram';
-    if (b.length === 32768) {
-      if (ext === 'mpk' || isMempakHeader(b)) return 'mempak';
-      return 'sram';
-    }
+    if (b.length === 32768) return 'sram';
     if (ext === 'eep') return b.length <= 512 ? 'eeprom4k' : 'eeprom16k';
     if (ext === 'fla') return 'flashram';
-    if (ext === 'mpk') return 'mempak';
     if (ext === 'sra') return 'sram';
     return 'eeprom16k';
   }
@@ -434,6 +451,15 @@
     reader.onload = () => {
       curBytes = new Uint8Array(reader.result);
       curName = file.name;
+      if (/\.hle$/i.test(curName)) {
+        curBytes = null;
+        fileInfo.classList.remove('hidden');
+        hexPreview.classList.add('hidden');
+        toSrmCard.classList.add('hidden');
+        fromSrmCard.classList.add('hidden');
+        fileInfo.innerHTML = '<span class="badge badge-warn">not a save</span> DaedalusX64 writes <code>.hle</code> files for itself; your progress is in the <code>.sav</code> file.';
+        return;
+      }
       const detected = detectType(curName, curBytes);
       const base = curName.replace(/\.[^.]+$/, '');
 
@@ -449,12 +475,18 @@
       } else {
         saveTypeEl.value = detected;
         const needsSwap = isDaedalusEeprom(curName, curBytes) ||
-          ((detected === 'sram' || detected === 'flashram') && !looksAlreadyWordSwappedSram(curBytes));
+          ((detected === 'sram' || detected === 'flashram') && isWordSwapped(curBytes) !== true);
         wordSwapEl.checked = needsSwap;
         outNameEl.value = `${base}.srm`;
         const warn = (curBytes.length !== 512 && curBytes.length !== 2048 && curBytes.length !== 32768 && curBytes.length !== 131072 && !isDaedalusEeprom(curName, curBytes))
           ? '<span class="badge badge-warn">non-standard size</span>' : '<span class="badge">auto-detected</span>';
-        fileInfo.innerHTML = `Loaded <code>${curName}</code> (${curBytes.length.toLocaleString()} bytes) ${warn}`;
+        let note = '';
+        if (detected === 'mempak' && isEmptyMempak(curBytes)) {
+          note = '<br>This Controller Pak is empty: there is no progress in it. Most games save to a <code>.sav</code> file instead.';
+        } else if ((detected === 'sram' || detected === 'flashram') && isWordSwapped(curBytes) === null) {
+          note = '<br>If the game does not see this save, change the 32-bit word-swap box below and convert it again.';
+        }
+        fileInfo.innerHTML = `Loaded <code>${curName}</code> (${curBytes.length.toLocaleString()} bytes) ${warn}${note}`;
         toSrmCard.classList.remove('hidden');
         fromSrmCard.classList.add('hidden');
         updatePreview();
@@ -511,7 +543,7 @@
     } else if (type === 'eeprom16k') {
       srm.set(payload.subarray(0, 2048), OFF_EEPROM);
     } else if (type === 'mempak') {
-      srm.set(payload.subarray(0, 32768), OFF_MEMPAK);
+      srm.set(payload.subarray(0, 131072), OFF_MEMPAK); // one pak, or all four
     } else if (type === 'sram') {
       srm.set(payload.subarray(0, 32768), OFF_SRAM);
     } else if (type === 'flashram') {
