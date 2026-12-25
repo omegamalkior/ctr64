@@ -876,6 +876,119 @@ index 0000000..7c0156a
 +#else
 +#define CTR64_PROF(id)
 +#endif
+diff --git a/GLideN64/src/Ctr64Words.h b/GLideN64/src/Ctr64Words.h
+new file mode 100644
+index 0000000..4205276
+--- /dev/null
++++ b/GLideN64/src/Ctr64Words.h
+@@ -0,0 +1,107 @@
++#ifndef CTR64_WORDS_H
++#define CTR64_WORDS_H
++/* ctr64 (3DS, ARM11): word runs compared / filled 8 words per load/store-multiple.
++ * Used by the frame buffer validity checks (FrameBuffer::isValid, every VI) and RDRAM fills
++ * (FrameBufferList::fillRDRAM, every clear). Answers are the same as the plain loops:
++ * the scans only skip groups whose words are all exactly equal; every other group is left to
++ * the caller's exact (masked) count. */
++
++
++#if defined(__3DS__) && defined(__arm__) && !defined(__thumb__)
++/* First 8-word group at or after p (p..end, end - p a multiple of 8 words) that is not entirely
++ * equal to v; end if all are. */
++static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
++{
++	__asm__ volatile(
++		"1:\n\t"
++		"cmp     %[p], %[end]\n\t"
++		"bhs     2f\n\t"
++		"ldm     %[p], {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
++		"teq     r4, %[v]\n\t"
++		"teqeq   r5, %[v]\n\t"
++		"teqeq   r6, %[v]\n\t"
++		"teqeq   r7, %[v]\n\t"
++		"teqeq   r8, %[v]\n\t"
++		"teqeq   r9, %[v]\n\t"
++		"teqeq   r10, %[v]\n\t"
++		"teqeq   r12, %[v]\n\t"
++		"addeq   %[p], %[p], #32\n\t"
++		"beq     1b\n\t"
++		"2:\n\t"
++		: [p] "+r"(p)
++		: [end] "r"(end), [v] "r"(v)
++		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	return p;
++}
++
++/* First 4-word group at or after a (a..aend, a multiple of 4 words) where a differs from b
++ * (b advances with a); aend if none. */
++static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
++{
++	__asm__ volatile(
++		"1:\n\t"
++		"cmp     %[a], %[aend]\n\t"
++		"bhs     2f\n\t"
++		"ldm     %[a], {r4, r5, r6, r7}\n\t"
++		"ldm     %[b], {r8, r9, r10, r12}\n\t"
++		"teq     r4, r8\n\t"
++		"teqeq   r5, r9\n\t"
++		"teqeq   r6, r10\n\t"
++		"teqeq   r7, r12\n\t"
++		"addeq   %[a], %[a], #16\n\t"
++		"addeq   %[b], %[b], #16\n\t"
++		"beq     1b\n\t"
++		"2:\n\t"
++		: [a] "+r"(a), [b] "+r"(b)
++		: [aend] "r"(aend)
++		: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	return a;
++}
++
++/* p[0..n) = v */
++static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
++{
++	unsigned int *e8 = p + (n & ~7u);
++	if (p != e8) {
++		__asm__ volatile(
++			"mov     r4, %[v]\n\t"
++			"mov     r5, %[v]\n\t"
++			"mov     r6, %[v]\n\t"
++			"mov     r7, %[v]\n\t"
++			"mov     r8, %[v]\n\t"
++			"mov     r9, %[v]\n\t"
++			"mov     r10, %[v]\n\t"
++			"mov     r12, %[v]\n\t"
++			"1:\n\t"
++			"stmia   %[p]!, {r4, r5, r6, r7, r8, r9, r10, r12}\n\t"
++			"cmp     %[p], %[e]\n\t"
++			"blo     1b\n\t"
++			: [p] "+r"(p)
++			: [e] "r"(e8), [v] "r"(v)
++			: "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory");
++	}
++	for (unsigned int i = 0; i < (n & 7u); ++i)
++		p[i] = v;
++}
++#else
++static inline const unsigned int *ctr64_skip_eq8(const unsigned int *p, const unsigned int *end, unsigned int v)
++{
++	while (p < end && p[0] == v && p[1] == v && p[2] == v && p[3] == v && p[4] == v && p[5] == v &&
++		   p[6] == v && p[7] == v)
++		p += 8;
++	return p;
++}
++static inline const unsigned int *ctr64_skip_same4(const unsigned int *a, const unsigned int *aend, const unsigned int *b)
++{
++	while (a < aend && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3])
++		a += 4, b += 4;
++	return a;
++}
++static inline void ctr64_fill_words(unsigned int *p, unsigned int n, unsigned int v)
++{
++	for (unsigned int i = 0; i < n; ++i)
++		p[i] = v;
++}
++#endif
++
++#endif
 diff --git a/GLideN64/src/DepthBuffer.cpp b/GLideN64/src/DepthBuffer.cpp
 index 05cc8fe..47dd49d 100644
 --- a/GLideN64/src/DepthBuffer.cpp
@@ -1024,8 +1137,23 @@ index 5183f39..cdef6c1 100644
  #undef doCopy
  	};
  
+diff --git a/GLideN64/src/DisplayWindow.cpp b/GLideN64/src/DisplayWindow.cpp
+index c817af3..e4bcdd1 100644
+--- a/GLideN64/src/DisplayWindow.cpp
++++ b/GLideN64/src/DisplayWindow.cpp
+@@ -8,6 +8,10 @@
+ #include "PluginAPI.h"
+ #include "FrameBuffer.h"
+ 
++#ifdef __3DS__
++DisplayWindow * g_ctr64DisplayWindow = nullptr;
++#endif
++
+ bool DisplayWindow::start()
+ {
+ 	if (!_start())
 diff --git a/GLideN64/src/DisplayWindow.h b/GLideN64/src/DisplayWindow.h
-index fe42b7f..3498378 100644
+index fe42b7f..8de6679 100644
 --- a/GLideN64/src/DisplayWindow.h
 +++ b/GLideN64/src/DisplayWindow.h
 @@ -28,6 +28,19 @@ public:
@@ -1048,16 +1176,40 @@ index fe42b7f..3498378 100644
  	f32 getScaleX() const { return m_scaleX; }
  	f32 getScaleY() const { return m_scaleY; }
  	f32 getAdjustScale() const { return m_adjustScale; }
+@@ -90,8 +103,22 @@ private:
+ 
+ };
+ 
++#ifdef __3DS__
++/* ctr64: dwnd() is called for every vertex load and triangle. The window object is looked up
++ * once (DisplayWindow::get() is a call into the backend with a static-initialisation guard). */
++extern DisplayWindow * g_ctr64DisplayWindow;
++inline
++DisplayWindow & dwnd()
++{
++	DisplayWindow * w = g_ctr64DisplayWindow;
++	if (__builtin_expect(w == nullptr, 0))
++		w = g_ctr64DisplayWindow = &DisplayWindow::get();
++	return *w;
++}
++#else
+ inline
+ DisplayWindow & dwnd()
+ {
+ 	return DisplayWindow::get();
+ }
++#endif
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 68cf2bf..d2d5797 100644
+index 68cf2bf..75cbf2d 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
 +#include "Ctr64Prof.h"
++#include "Ctr64Words.h"
  #include <assert.h>
  #include <math.h>
  #include <algorithm>
-@@ -31,6 +32,14 @@
+@@ -31,6 +33,14 @@
  using namespace std;
  using namespace graphics;
  
@@ -1072,7 +1224,7 @@ index 68cf2bf..d2d5797 100644
  FrameBuffer::FrameBuffer()
  	: m_copyFBO(ObjectHandle::defaultFramebuffer)
  	, m_ColorBufferFBO(0)
-@@ -94,6 +103,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
+@@ -94,6 +104,10 @@ void FrameBuffer::_initTexture(u16 _width, u16 _height, u16 _format, u16 _size,
  	_initFrameBufferTexture(m_startAddress, _width, _height, m_scale, _format, _size, _pTexture);
  }
  
@@ -1083,7 +1235,7 @@ index 68cf2bf..d2d5797 100644
  static
  void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32 _t, bool _multisampling)
  {
-@@ -107,6 +120,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -107,6 +121,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  	initParams.height = _pTexture->height;
  	if (_pTexture->size > G_IM_SIZ_8b) {
  		initParams.internalFormat = fbTexFormat.colorInternalFormat;
@@ -1093,7 +1245,7 @@ index 68cf2bf..d2d5797 100644
  		initParams.format = fbTexFormat.colorFormat;
  		initParams.dataType = fbTexFormat.colorType;
  	} else {
-@@ -115,6 +131,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
+@@ -115,6 +132,9 @@ void _setAndAttachBufferTexture(ObjectHandle _fbo, CachedTexture *_pTexture, u32
  		initParams.dataType = fbTexFormat.monochromeType;
  	}
  	gfxContext.init2DTexture(initParams);
@@ -1103,7 +1255,7 @@ index 68cf2bf..d2d5797 100644
  
  	if (!_multisampling) {
  		Context::TexParameters texParams;
-@@ -146,6 +165,10 @@ bool FrameBuffer::isAuxiliary() const
+@@ -146,6 +166,10 @@ bool FrameBuffer::isAuxiliary() const
  	return m_width != VI.width || m_size < G_IM_SIZ_16b;
  }
  
@@ -1114,7 +1266,7 @@ index 68cf2bf..d2d5797 100644
  void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _cfb)
  {
  	m_startAddress = _address;
-@@ -161,6 +184,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
+@@ -161,6 +185,24 @@ void FrameBuffer::init(u32 _address, u16 _format, u16 _size, u16 _width, bool _c
  	} else {
  		m_scale = std::max(dwnd().getScaleX(), 1.0f);
  	}
@@ -1139,7 +1291,7 @@ index 68cf2bf..d2d5797 100644
  	m_cfb = _cfb;
  	m_cleared = false;
  	m_fingerprint = false;
-@@ -190,6 +231,9 @@ void FrameBuffer::updateEndAddress()
+@@ -190,6 +232,9 @@ void FrameBuffer::updateEndAddress()
  {
  	const u32 height = max(1U, m_height);
  	m_endAddress = min(RDRAMSize, m_startAddress + (((m_width * height) << m_size >> 1) - 1));
@@ -1149,7 +1301,7 @@ index 68cf2bf..d2d5797 100644
  }
  
  inline
-@@ -210,8 +254,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
+@@ -210,8 +255,16 @@ void FrameBuffer::setBufferClearParams(u32 _fillcolor, s32 _ulx, s32 _uly, s32 _
  	m_clearParams.lrx = _lrx;
  	m_clearParams.uly = _uly;
  	m_clearParams.lry = _lry;
@@ -1166,7 +1318,7 @@ index 68cf2bf..d2d5797 100644
  void FrameBuffer::copyRdram()
  {
  	const u32 stride = m_width << m_size >> 1;
-@@ -239,10 +291,17 @@ void FrameBuffer::copyRdram()
+@@ -239,10 +292,17 @@ void FrameBuffer::copyRdram()
  				pData[start++] = 0;
  		}
  		m_fingerprint = true;
@@ -1184,7 +1336,7 @@ index 68cf2bf..d2d5797 100644
  }
  
  void FrameBuffer::setDirty()
-@@ -251,6 +310,9 @@ void FrameBuffer::setDirty()
+@@ -251,6 +311,9 @@ void FrameBuffer::setDirty()
  	m_RdramCopy.clear();
  }
  
@@ -1194,7 +1346,7 @@ index 68cf2bf..d2d5797 100644
  bool FrameBuffer::isValid(bool _forceCheck) const
  {
  	if (!_forceCheck) {
-@@ -272,6 +334,54 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -272,6 +335,84 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
  		const u32 * dst = pData + start;
  		u32 wrongPixels = 0;
@@ -1223,19 +1375,49 @@ index 68cf2bf..d2d5797 100644
 +			if (!changed)
 +				return true;
 +		}
++		/* groups whose words all still hold the exact fill value are skipped by
++		 * ctr64_skip_eq8 (ldm + teq chain); the others are counted as before */
++		const u32 rawFill = m_clearParams.fillcolor;
++		if (m_clearParams.ulx == 0 && static_cast<u32>(m_clearParams.lrx) == 2 * ci_width_in_dwords &&
++			lry > m_clearParams.uly && (ci_width_in_dwords & 7) == 0) {
++			/* Full-width clear of a 16-bit buffer: the loop below reads lrx = 2 * width words per
++			 * row from each row start, so every word but the first and the last row's worth is
++			 * read (and counted) twice. Here each word is read once and a differing word counts
++			 * as often as the loop would count it: the same total, so the same answer. */
++			const u32 W = ci_width_in_dwords;
++			const u32 n = static_cast<u32>(lry - m_clearParams.uly);
++			const u32 *const seg[4] = { dst, dst + W, dst + n * W, dst + (n + 1) * W };
++			for (u32 sgi = 0; sgi < 3; ++sgi) {
++				const u32 weight = sgi == 1 ? 2 : 1;
++				const u32 *const ge = seg[sgi + 1];
++				for (const u32 *p = seg[sgi]; p < ge; p += 8) {
++					p = ctr64_skip_eq8(p, ge, rawFill);
++					if (p == ge)
++						break;
++					for (u32 k = 0; k < 8; ++k)
++						if ((p[k] & 0xFFFEFFFE) != testColor)
++							wrongPixels += weight;
++					if (wrongPixels >= limit)
++						return false;
++				}
++			}
++			return wrongPixels < limit;
++		}
 +		for (s32 y = m_clearParams.uly; y < lry; ++y) {
 +			s32 x = m_clearParams.ulx;
-+			for (; x + 8 <= m_clearParams.lrx; x += 8) {
-+				const u32 *p = dst + x;
-+				if ((((p[0] ^ testColor) | (p[1] ^ testColor) | (p[2] ^ testColor) | (p[3] ^ testColor) |
-+					  (p[4] ^ testColor) | (p[5] ^ testColor) | (p[6] ^ testColor) | (p[7] ^ testColor)) & 0xFFFEFFFE) == 0)
-+					continue;
++			const s32 n8 = m_clearParams.lrx > x ? ((m_clearParams.lrx - x) & ~7) : 0;
++			const u32 *const ge = dst + x + n8;
++			for (const u32 *p = dst + x; p < ge; p += 8) {
++				p = ctr64_skip_eq8(p, ge, rawFill);
++				if (p == ge)
++					break;
 +				for (u32 k = 0; k < 8; ++k)
 +					if ((p[k] & 0xFFFEFFFE) != testColor)
 +						++wrongPixels;
 +				if (wrongPixels >= limit)
 +					return false;
 +			}
++			x += n8;
 +			for (; x < m_clearParams.lrx; ++x) {
 +				if ((dst[x] & 0xFFFEFFFE) != testColor)
 +					++wrongPixels;
@@ -1249,7 +1431,7 @@ index 68cf2bf..d2d5797 100644
  		for (s32 y = m_clearParams.uly; y < lry; ++y) {
  			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
  				if ((dst[x] & 0xFFFEFFFE) != testColor)
-@@ -280,6 +390,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -280,6 +421,7 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  			dst += ci_width_in_dwords;
  		}
  		return wrongPixels < (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
@@ -1257,7 +1439,7 @@ index 68cf2bf..d2d5797 100644
  	} else if (m_fingerprint) {
  			//check if our fingerprint is still there
  			u32 start = m_startAddress >> 2;
-@@ -293,11 +404,56 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -293,11 +435,59 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 size_dwords = size >> 2;
  		u32 start = m_startAddress >> 2;
  		u32 wrongPixels = 0;
@@ -1289,16 +1471,19 @@ index 68cf2bf..d2d5797 100644
 +			if (!changed)
 +				return true;
 +		}
-+		for (; i + 8 <= size_dwords; i += 8) {
++		/* identical 4-word groups skipped by ctr64_skip_same4 (ldm + teq chain) */
++		const u32 n4 = size_dwords & ~3u;
++		while (i < n4) {
++			i = static_cast<u32>(ctr64_skip_same4(p + i, p + n4, pCopy + i) - p);
++			if (i >= n4)
++				break;
 +			const u32 *c = pCopy + i, *d = p + i;
-+			if ((((d[0] ^ c[0]) | (d[1] ^ c[1]) | (d[2] ^ c[2]) | (d[3] ^ c[3]) |
-+				  (d[4] ^ c[4]) | (d[5] ^ c[5]) | (d[6] ^ c[6]) | (d[7] ^ c[7])) & 0xFFFEFFFE) == 0)
-+				continue;
-+			for (u32 k = 0; k < 8; ++k)
++			for (u32 k = 0; k < 4; ++k)
 +				if (((d[k] ^ c[k]) & 0xFFFEFFFE) != 0)
 +					++wrongPixels;
 +			if (wrongPixels >= limit)
 +				return false;
++			i += 4;
 +		}
 +		for (; i < size_dwords; ++i)
 +			if (((p[i] ^ pCopy[i]) & 0xFFFEFFFE) != 0)
@@ -1314,7 +1499,7 @@ index 68cf2bf..d2d5797 100644
  	}
  	return true; // No data to decide
  }
-@@ -471,6 +627,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
+@@ -471,6 +661,12 @@ CachedTexture * FrameBuffer::getTexture(u32 _t)
  	const bool getDepthTexture = m_isDepthBuffer &&
  								 gDP.colorImage.address == gDP.depthImageAddress &&
  								 m_pDepthBuffer != nullptr &&
@@ -1327,7 +1512,7 @@ index 68cf2bf..d2d5797 100644
  								 (config.generalEmulation.hacks & hack_ZeldaMM) == 0;
  	CachedTexture *pTexture = getDepthTexture ? m_pDepthBuffer->m_pDepthBufferTexture : m_pTexture;
  
-@@ -650,6 +812,12 @@ void FrameBufferList::init()
+@@ -650,6 +846,12 @@ void FrameBufferList::init()
  void FrameBufferList::destroy() {
  	gfxContext.bindFramebuffer(bufferTarget::FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  	m_list.clear();
@@ -1340,7 +1525,7 @@ index 68cf2bf..d2d5797 100644
  	m_pCurrent = nullptr;
  	m_pCopy = nullptr;
  	m_overscan.destroy();
-@@ -668,6 +836,11 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
+@@ -668,6 +870,11 @@ void FrameBufferList::setBufferChanged(f32 _maxY)
  		m_pCurrent->m_cfb = false;
  		m_pCurrent->m_changed = true;
  		m_pCurrent->m_copiedToRdram = false;
@@ -1352,7 +1537,7 @@ index 68cf2bf..d2d5797 100644
  	}
  }
  
-@@ -687,22 +860,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
+@@ -687,22 +894,62 @@ void FrameBufferList::setCurrentDrawBuffer() const
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, m_list.back().m_FBO);
  }
  
@@ -1415,7 +1600,7 @@ index 68cf2bf..d2d5797 100644
  }
  
  inline
-@@ -731,15 +944,27 @@ void FrameBufferList::removeIntersections()
+@@ -731,15 +978,27 @@ void FrameBufferList::removeIntersections()
  		if (iter->m_startAddress <= m_pCurrent->m_startAddress && iter->m_endAddress >= m_pCurrent->m_startAddress) { // [  {  ]
  			if (isOverlapping(&(*iter), m_pCurrent)) {
  				iter->m_endAddress = m_pCurrent->m_startAddress - 1;
@@ -1443,7 +1628,7 @@ index 68cf2bf..d2d5797 100644
  		}
  	} while (iter != m_list.begin());
  }
-@@ -757,6 +982,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
+@@ -757,6 +1016,9 @@ void FrameBufferList::updateCurrentBufferEndAddress()
  	if (m_pCurrent == nullptr)
  		return;
  	m_pCurrent->updateEndAddress();
@@ -1453,7 +1638,7 @@ index 68cf2bf..d2d5797 100644
  	removeIntersections();
  }
  
-@@ -767,10 +995,18 @@ void FrameBufferList::_createScreenSizeBuffer()
+@@ -767,10 +1029,18 @@ void FrameBufferList::_createScreenSizeBuffer()
  	m_list.emplace_front();
  	FrameBuffer & buffer = m_list.front();
  	buffer.init(VI.width * 2, G_IM_FMT_RGBA, G_IM_SIZ_16b, static_cast<u16>(VI.width), false);
@@ -1472,7 +1657,7 @@ index 68cf2bf..d2d5797 100644
  	if (_width > 640)
  		return;
  
-@@ -799,6 +1035,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -799,6 +1069,9 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		bPrevIsDepth = m_pCurrent->m_isDepthBuffer;
  		m_pCurrent->m_readable = true;
  		m_pCurrent->updateEndAddress();
@@ -1482,7 +1667,7 @@ index 68cf2bf..d2d5797 100644
  
  		if (!m_pCurrent->m_isDepthBuffer &&
  			!m_pCurrent->m_copiedToRdram &&
-@@ -812,12 +1051,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -812,12 +1085,29 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		removeIntersections();
  	}
  
@@ -1512,7 +1697,7 @@ index 68cf2bf..d2d5797 100644
  
  	auto isSubBuffer = [_address, _width, _size, &wnd](const FrameBuffer * _pBuffer) -> bool
  	{
-@@ -861,14 +1117,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -861,14 +1151,46 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  				return;
  			} else if (isOverlappingBuffer(m_pCurrent)) {
  				m_pCurrent->m_endAddress = _address - 1;
@@ -1559,7 +1744,7 @@ index 68cf2bf..d2d5797 100644
  			removeBuffer(m_pCurrent->m_startAddress);
  			m_pCurrent = nullptr;
  		} else {
-@@ -897,6 +1185,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
+@@ -897,6 +1219,14 @@ void FrameBufferList::saveBuffer(u32 _address, u16 _format, u16 _size, u16 _widt
  		FrameBuffer & buffer = m_list.front();
  		buffer.init(_address, _format, _size, _width, _cfb);
  		m_pCurrent = &buffer;
@@ -1574,7 +1759,7 @@ index 68cf2bf..d2d5797 100644
  		RDRAMtoColorBuffer::get().copyFromRDRAM(m_pCurrent);
  		if (_cfb)
  			m_pCurrent->copyRdram();
-@@ -945,6 +1241,9 @@ void FrameBufferList::removeAux()
+@@ -945,6 +1275,9 @@ void FrameBufferList::removeAux()
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1584,7 +1769,7 @@ index 68cf2bf..d2d5797 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -960,6 +1259,9 @@ void FrameBufferList::removeBuffer(u32 _address )
+@@ -960,6 +1293,9 @@ void FrameBufferList::removeBuffer(u32 _address )
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			m_list.erase(iter);
@@ -1594,7 +1779,7 @@ index 68cf2bf..d2d5797 100644
  			return;
  		}
  }
-@@ -974,6 +1276,9 @@ void FrameBufferList::removeBuffers(u32 _width)
+@@ -974,6 +1310,9 @@ void FrameBufferList::removeBuffers(u32 _width)
  				gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  			}
  			iter = m_list.erase(iter);
@@ -1604,7 +1789,7 @@ index 68cf2bf..d2d5797 100644
  			if (iter == m_list.end())
  				return;
  		}
-@@ -1101,15 +1406,31 @@ void FrameBufferList::_renderScreenSizeBuffer()
+@@ -1101,15 +1440,31 @@ void FrameBufferList::_renderScreenSizeBuffer()
  	blitParams.srcY0 = srcCoord[3];
  	blitParams.srcX1 = srcCoord[2];
  	blitParams.srcY1 = srcCoord[1];
@@ -1636,7 +1821,7 @@ index 68cf2bf..d2d5797 100644
  	blitParams.filter = downscale || config.generalEmulation.enableHybridFilter > 0 ?
  		textureParameters::FILTER_LINEAR :
  		textureParameters::FILTER_NEAREST; //upscale; hybridFilter disabled
-@@ -1330,13 +1651,27 @@ void FrameBufferList::OverscanBuffer::init()
+@@ -1330,13 +1685,27 @@ void FrameBufferList::OverscanBuffer::init()
  	if (m_enabled)
  		m_FBO = gfxContext.createFramebuffer();
  
@@ -1668,7 +1853,7 @@ index 68cf2bf..d2d5797 100644
  }
  
  void FrameBufferList::OverscanBuffer::destroy()
-@@ -1464,6 +1799,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
+@@ -1464,6 +1833,7 @@ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
  
  void FrameBufferList::renderBuffer()
  {
@@ -1676,7 +1861,7 @@ index 68cf2bf..d2d5797 100644
  	if (g_debugger.isDebugMode()) {
  		g_debugger.draw();
  		return;
-@@ -1476,6 +1812,7 @@ void FrameBufferList::renderBuffer()
+@@ -1476,6 +1846,7 @@ void FrameBufferList::renderBuffer()
  
  	RdpUpdateResult rdpRes;
  	if (!m_rdpUpdate.update(rdpRes)) {
@@ -1684,7 +1869,7 @@ index 68cf2bf..d2d5797 100644
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  		gfxContext.clearColorBuffer(0.0f, 0.0f, 0.0f, 0.0f);
  		dwnd().swapBuffers();
-@@ -1485,8 +1822,11 @@ void FrameBufferList::renderBuffer()
+@@ -1485,8 +1856,11 @@ void FrameBufferList::renderBuffer()
  	}
  
  	FrameBuffer *pBuffer = findBuffer(rdpRes.vi_origin);
@@ -1697,7 +1882,7 @@ index 68cf2bf..d2d5797 100644
  	pBuffer->m_isMainBuffer = true;
  	m_overscan.setInputBuffer(pBuffer);
  
-@@ -1631,7 +1971,7 @@ void FrameBufferList::renderBuffer()
+@@ -1631,7 +2005,7 @@ void FrameBufferList::renderBuffer()
  	blitParams.readBuffer = readBuffer;
  	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
  
@@ -1706,7 +1891,7 @@ index 68cf2bf..d2d5797 100644
  
  	if (pNextBuffer != nullptr) {
  		pNextBuffer->m_isMainBuffer = true;
-@@ -1711,12 +2051,31 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
+@@ -1711,12 +2085,26 @@ void FrameBufferList::fillRDRAM(s32 ulx, s32 uly, s32 lrx, s32 lry)
  	dst += static_cast<u32>(uly) * ci_width_in_dwords;
  	if (!isMemoryWritable(dst, lowerBound - gDP.colorImage.address))
  		return;
@@ -1717,14 +1902,9 @@ index 68cf2bf..d2d5797 100644
 +		ctr64_gfx_wrote(gDP.colorImage.address + static_cast<u32>(uly) * rowBytes, gDP.colorImage.address + static_cast<u32>(lry) * rowBytes);
 +	}
 +	const u32 fill = gDP.fillColor.color;
++	const u32 n = lrx > ulx ? static_cast<u32>(lrx - ulx) : 0;
 +	for (s32 y = uly; y < lry; ++y) {
-+		u32 *p = dst + ulx, *const e = dst + (lrx > ulx ? lrx : ulx);
-+		for (; p + 8 <= e; p += 8) {
-+			p[0] = fill; p[1] = fill; p[2] = fill; p[3] = fill;
-+			p[4] = fill; p[5] = fill; p[6] = fill; p[7] = fill;
-+		}
-+		for (; p < e; ++p)
-+			*p = fill;
++		ctr64_fill_words(dst + ulx, n, fill); /* stm of 8 registers */
 +		dst += ci_width_in_dwords;
 +	}
 +#else
@@ -1738,7 +1918,7 @@ index 68cf2bf..d2d5797 100644
  
  	m_pCurrent->setBufferClearParams(gDP.fillColor.color, ulx, uly, lrx, lry);
  }
-@@ -1808,3 +2167,64 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
+@@ -1808,3 +2196,64 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
  	_scaleX = 1.0f / f32(bufferWidth);
  	_scaleY = 1.0f / f32(bufferHeight);
  }
@@ -1946,7 +2126,7 @@ index 2041bac..35d026f 100644
  
  		void drawTriangles(const DrawTriangleParameters & _params);
 diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
-index a2fb0af..ec462d8 100644
+index a2fb0af..bd7bbc2 100644
 --- a/GLideN64/src/GraphicsDrawer.cpp
 +++ b/GLideN64/src/GraphicsDrawer.cpp
 @@ -1,3 +1,8 @@
@@ -1958,7 +2138,7 @@ index a2fb0af..ec462d8 100644
  #include <algorithm>
  #include <string>
  #include <thread>
-@@ -38,6 +43,11 @@ GraphicsDrawer::~GraphicsDrawer()
+@@ -38,6 +43,57 @@ GraphicsDrawer::~GraphicsDrawer()
  void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  {
  	m_statistics.drawnTris++;
@@ -1966,11 +2146,57 @@ index a2fb0af..ec462d8 100644
 +	ctr64_cbfd_resolve(triangles.vertices[_v0]);
 +	ctr64_cbfd_resolve(triangles.vertices[_v1]);
 +	ctr64_cbfd_resolve(triangles.vertices[_v2]);
-+#endif
++	/* ctr64: the same steps in the same order with the three vertices looked up once (the loops
++	 * below index the element and vertex arrays again for every field) */
++	const u32 firstIndex = triangles.num;
++	u16 * const elem = triangles.elements.data() + firstIndex;
++	elem[0] = static_cast<u16>(_v0);
++	elem[1] = static_cast<u16>(_v1);
++	elem[2] = static_cast<u16>(_v2);
++	triangles.num = firstIndex + 3;
++	triangles.maxElement = std::max(std::max(triangles.maxElement, _v0), std::max(_v1, _v2));
++
++	SPVertex * const verts = triangles.vertices.data();
++	SPVertex * const tri[3] = { &verts[elem[0]], &verts[elem[1]], &verts[elem[2]] };
++	m_modifyVertices |= tri[0]->modify | tri[1]->modify | tri[2]->modify;
++
++	tri[0]->bc0 = 1.0f; tri[0]->bc1 = 0.0f;
++	tri[1]->bc0 = 0.0f; tri[1]->bc1 = 1.0f;
++	tri[2]->bc0 = 0.0f; tri[2]->bc1 = 0.0f;
++
++	if ((gSP.geometryMode & G_LIGHTING) == 0) {
++		if ((gSP.geometryMode & G_SHADE) == 0) {
++			// Prim shading
++			const f32 r = gDP.primColor.r, g = gDP.primColor.g, b = gDP.primColor.b, a = gDP.primColor.a;
++			for (u32 i = 0; i < 3; ++i) {
++				tri[i]->flat_r = r;
++				tri[i]->flat_g = g;
++				tri[i]->flat_b = b;
++				tri[i]->flat_a = a;
++			}
++		}
++		else if ((gSP.geometryMode & G_SHADING_SMOOTH) == 0) {
++			// Flat shading
++			SPVertex & vtx0 = *tri[((RSP.w1 >> 24) & 3) % 3];
++			for (u32 i = 0; i < 3; ++i) {
++				SPVertex & vtx = *tri[i];
++				vtx.r = vtx.flat_r = vtx0.r;
++				vtx.g = vtx.flat_g = vtx0.g;
++				vtx.b = vtx.flat_b = vtx0.b;
++				vtx.a = vtx.flat_a = vtx0.a;
++			}
++		}
++	}
++
++	if (gDP.otherMode.depthSource == G_ZS_PRIM) {
++		for (u32 i = 0; i < 3; ++i)
++			tri[i]->z = gSPPrimDepthZ() * tri[i]->w;
++	}
++#else
  	const u32 firstIndex = triangles.num;
  	triangles.elements[triangles.num++] = static_cast<u16>(_v0);
  	triangles.elements[triangles.num++] = static_cast<u16>(_v1);
-@@ -50,11 +60,13 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
+@@ -50,11 +106,13 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  		triangles.vertices[_v1].modify |
  		triangles.vertices[_v2].modify;
  
@@ -1984,7 +2210,7 @@ index a2fb0af..ec462d8 100644
  
  	if ((gSP.geometryMode & G_LIGHTING) == 0) {
  		if ((gSP.geometryMode & G_SHADE) == 0) {
-@@ -76,6 +88,10 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
+@@ -76,6 +134,10 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  				vtx.g = vtx.flat_g = vtx0.g;
  				vtx.b = vtx.flat_b = vtx0.b;
  				vtx.a = vtx.flat_a = vtx0.a;
@@ -1995,7 +2221,7 @@ index a2fb0af..ec462d8 100644
  			}
  		}
  	}
-@@ -83,7 +99,7 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
+@@ -83,9 +145,10 @@ void GraphicsDrawer::addTriangle(u32 _v0, u32 _v1, u32 _v2)
  	if (gDP.otherMode.depthSource == G_ZS_PRIM) {
  		for (u32 i = firstIndex; i < triangles.num; ++i) {
  			SPVertex & vtx = triangles.vertices[triangles.elements[i]];
@@ -2003,8 +2229,11 @@ index a2fb0af..ec462d8 100644
 +			vtx.z = gSPPrimDepthZ() * vtx.w;
  		}
  	}
++#endif
  }
-@@ -265,6 +281,19 @@ void GraphicsDrawer::_legacyBlending() const
+ 
+ void GraphicsDrawer::_updateCullFace() const
+@@ -265,6 +328,19 @@ void GraphicsDrawer::_legacyBlending() const
  	if (gDP.otherMode.forceBlender != 0 && gDP.otherMode.cycleType < G_CYC_COPY) {
  		BlendParam sfactor, dfactor;
  
@@ -2024,7 +2253,7 @@ index a2fb0af..ec462d8 100644
  		switch (blendmode)
  		{
  			// Mace objects
-@@ -317,8 +346,12 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -317,8 +393,12 @@ void GraphicsDrawer::_legacyBlending() const
  			//Space Invaders
  		case 0x0448: // Add
  		case 0x055A:
@@ -2038,7 +2267,7 @@ index a2fb0af..ec462d8 100644
  			break;
  
  		case 0xc712: // Pokemon Stadium?
-@@ -336,14 +369,24 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -336,14 +416,24 @@ void GraphicsDrawer::_legacyBlending() const
  			dfactor = blend::ONE_MINUS_SRC_ALPHA;
  			break;
  
@@ -2065,7 +2294,7 @@ index a2fb0af..ec462d8 100644
  		case 0xC912: //40 winks, clr_in * a_fog + clr_mem * 1
  			sfactor = blend::SRC_ALPHA;
  			dfactor = blend::ONE;
-@@ -376,10 +419,57 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -376,10 +466,57 @@ void GraphicsDrawer::_legacyBlending() const
  			break;
  
  		default:
@@ -2123,7 +2352,7 @@ index a2fb0af..ec462d8 100644
  		}
  
  		gfxContext.enable(enable::BLEND, true);
-@@ -394,6 +484,12 @@ void GraphicsDrawer::_legacyBlending() const
+@@ -394,6 +531,12 @@ void GraphicsDrawer::_legacyBlending() const
  			if (gDP.otherMode.c2_m2a == 1)
  				useMemColor = true;
  		}
@@ -2136,7 +2365,7 @@ index a2fb0af..ec462d8 100644
  		if (useMemColor) {
  			gfxContext.enable(enable::BLEND, true);
  			gfxContext.setBlending(blend::ZERO, blend::ONE);
-@@ -587,6 +683,7 @@ void GraphicsDrawer::_dualSourceBlending() const
+@@ -587,6 +730,7 @@ void GraphicsDrawer::_dualSourceBlending() const
  void GraphicsDrawer::setBlendMode(bool _forceLegacyBlending) const
  {
  	bool blastCorpsHack = (config.generalEmulation.hacks & hack_blastCorps) != 0 &&
@@ -2144,7 +2373,7 @@ index a2fb0af..ec462d8 100644
  						  gSP.texture.on == 0 && gDP.otherMode.cycleType < G_CYC_COPY && currentCombiner()->usesTexture();
  
  	if (blastCorpsHack) {
-@@ -632,8 +729,10 @@ void GraphicsDrawer::_updateTextures() const
+@@ -632,8 +776,10 @@ void GraphicsDrawer::_updateTextures() const
  		for (u32 t = 0; t < 2; ++t) {
  			if (pCurrentCombiner->usesTile(t))
  				textureCache().update(t);
@@ -2155,7 +2384,7 @@ index a2fb0af..ec462d8 100644
  		}
  	}
  	gDP.changed &= ~(CHANGED_TILE | CHANGED_TMEM);
-@@ -642,6 +741,7 @@ void GraphicsDrawer::_updateTextures() const
+@@ -642,6 +788,7 @@ void GraphicsDrawer::_updateTextures() const
  
  void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  {
@@ -2163,7 +2392,7 @@ index a2fb0af..ec462d8 100644
  	CombinerInfo & cmbInfo = CombinerInfo::get();
  	cmbInfo.setPolygonMode(_drawingState);
  	cmbInfo.update();
-@@ -666,10 +766,18 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+@@ -666,10 +813,18 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  		_updateTextures();
  	}
  
@@ -2182,7 +2411,7 @@ index a2fb0af..ec462d8 100644
  
  	cmbInfo.updateParameters();
  
-@@ -785,7 +893,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+@@ -785,7 +940,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  		}
  
  		setDepthCopyParameters();
@@ -2191,7 +2420,7 @@ index a2fb0af..ec462d8 100644
  	} else if (m_depthCopyMode != BgDepthCopyMode::eCopyDone &&
  		isCurrentColorImageDepthImage() &&
  		config.generalEmulation.enableFragmentDepthWrite != 0 &&
-@@ -819,6 +927,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
+@@ -819,6 +974,7 @@ void GraphicsDrawer::_updateStates(DrawingState _drawingState) const
  
  void GraphicsDrawer::_prepareDrawTriangle(DrawingState _drawingState)
  {
@@ -2199,7 +2428,7 @@ index a2fb0af..ec462d8 100644
  	m_texrectDrawer.draw();
  
  	if ((m_modifyVertices & MODIFY_XY) != 0)
-@@ -846,33 +955,168 @@ bool GraphicsDrawer::_canDraw() const
+@@ -846,33 +1002,168 @@ bool GraphicsDrawer::_canDraw() const
  	return config.frameBufferEmulation.enable == 0 || frameBufferList().getCurrent() != nullptr;
  }
  
@@ -2374,7 +2603,7 @@ index a2fb0af..ec462d8 100644
  		}
  		frameBufferList().setBufferChanged(maxY);
  		if (config.frameBufferEmulation.copyDepthToRDRAM == Config::cdSoftwareRender &&
-@@ -882,11 +1126,22 @@ void GraphicsDrawer::drawTriangles()
+@@ -882,11 +1173,22 @@ void GraphicsDrawer::drawTriangles()
  				pCurrentDepthBuffer->setDirty();
  		}
  	} else {
@@ -2397,7 +2626,7 @@ index a2fb0af..ec462d8 100644
  	dropRenderState();
  }
  
-@@ -899,6 +1154,9 @@ void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModePara
+@@ -899,6 +1201,9 @@ void GraphicsDrawer::drawScreenSpaceTriangle(u32 _numVtx, graphics::DrawModePara
  	for (u32 i = 0; i < _numVtx; ++i) {
  		SPVertex & vtx = m_dmaVertices[i];
  		vtx.modify = MODIFY_ALL;
@@ -2407,7 +2636,7 @@ index a2fb0af..ec462d8 100644
  		maxY = std::max(maxY, vtx.y);
  
  		vtx.clip = 0;
-@@ -948,6 +1206,9 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
+@@ -948,6 +1253,9 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
  {
  	if (_numVtx == 0 || !_canDraw())
  		return;
@@ -2417,7 +2646,7 @@ index a2fb0af..ec462d8 100644
  	_prepareDrawTriangle(DrawingState::Triangle);
  
  	Context::DrawTriangleParameters triParams;
-@@ -977,6 +1238,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
+@@ -977,6 +1285,11 @@ void GraphicsDrawer::drawDMATriangles(u32 _numVtx)
  				pCurrentDepthBuffer->setDirty();
  		}
  	} else {
@@ -2429,7 +2658,7 @@ index a2fb0af..ec462d8 100644
  		gfxContext.drawTriangles(triParams);
  	}
  	dropRenderState();
-@@ -1072,6 +1338,10 @@ void GraphicsDrawer::_drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag)
+@@ -1072,6 +1385,10 @@ void GraphicsDrawer::_drawThickLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  
  void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  {
@@ -2440,7 +2669,7 @@ index a2fb0af..ec462d8 100644
  	m_texrectDrawer.draw();
  	m_statistics.lines++;
  
-@@ -1108,6 +1378,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
+@@ -1108,6 +1425,7 @@ void GraphicsDrawer::drawLine(u32 _v0, u32 _v1, float _width, u32 _flag)
  
  void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
  {
@@ -2448,7 +2677,7 @@ index a2fb0af..ec462d8 100644
  	m_texrectDrawer.draw();
  	m_statistics.fillRects++;
  
-@@ -1125,7 +1396,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
+@@ -1125,7 +1443,7 @@ void GraphicsDrawer::drawRect(int _ulx, int _uly, int _lrx, int _lry)
  
  	gfxContext.enable(enable::CULL_FACE, false);
  
@@ -2457,7 +2686,7 @@ index a2fb0af..ec462d8 100644
  	const float W = 1.0f;
  	m_rect[0].x = static_cast<f32>(_ulx);
  	m_rect[0].y = static_cast<f32>(_uly);
-@@ -1319,9 +1590,29 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
+@@ -1319,9 +1637,29 @@ bool texturedRectPaletteMod(const GraphicsDrawer::TexturedRectParams & _params)
  // Return true if actuial rendering is not necessary
  static bool(*texturedRectSpecial)(const GraphicsDrawer::TexturedRectParams & _params) = nullptr;
  
@@ -2487,7 +2716,7 @@ index a2fb0af..ec462d8 100644
  	m_drawingState = DrawingState::TexRect;
  	m_statistics.texRects++;
  
-@@ -1336,9 +1627,42 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1336,9 +1674,42 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  			m_texrectDrawer.draw();
  		gSP.changed &= ~CHANGED_GEOMETRYMODE; // Don't update cull mode
  		gSP.changed &= ~CHANGED_VIEWPORT; // Don't update viewport
@@ -2530,7 +2759,7 @@ index a2fb0af..ec462d8 100644
  
  		if (_params.texrectCmd && texturedRectSpecial != nullptr && texturedRectSpecial(_params)) {
  			gSP.changed |= CHANGED_GEOMETRYMODE | CHANGED_VIEWPORT;
-@@ -1369,7 +1693,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1369,7 +1740,7 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  		&& (cache.current[0] != nullptr)
  		//		&& (cache.current[0] == nullptr || cache.current[0]->format == G_IM_FMT_RGBA || cache.current[0]->format == G_IM_FMT_CI)
  		&& !bUseFbTexture && !bUseHdTexture);
@@ -2539,7 +2768,7 @@ index a2fb0af..ec462d8 100644
  	const float W = 1.0f;
  	const f32 ulx = _params.ulx;
  	const f32 uly = _params.uly;
-@@ -1514,6 +1838,15 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1514,6 +1885,15 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  	m_rect[3].bc1 = 1.0f;
  
  
@@ -2555,7 +2784,7 @@ index a2fb0af..ec462d8 100644
  	if (bUseTexrectDrawer) {
  		if (m_bBGMode) {
  			m_texrectDrawer.addBackgroundRect();
-@@ -1523,7 +1856,12 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+@@ -1523,7 +1903,12 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
  			return;
  	}
  
@@ -2568,7 +2797,7 @@ index a2fb0af..ec462d8 100644
  	Context::DrawRectParameters rectParams;
  	rectParams.mode = drawmode::TRIANGLE_STRIP;
  	rectParams.verticesCount = 4;
-@@ -1848,6 +2186,10 @@ void GraphicsDrawer::_setSpecialTexrect() const
+@@ -1848,6 +2233,10 @@ void GraphicsDrawer::_setSpecialTexrect() const
  		texturedRectSpecial = texturedRectPaletteMod;
  	else
  		texturedRectSpecial = nullptr;
@@ -10066,7 +10295,7 @@ index adcae2d..64625c3 100644
      .inst 0xe7f001f0
      mov    pc, lr
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-index 1e8f261..00adeae 100644
+index 1e8f261..7f24803 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 @@ -55,7 +55,10 @@
@@ -10193,7 +10422,7 @@ index 1e8f261..00adeae 100644
  
  static u_int start;
  static u_int *source;
-@@ -330,6 +411,182 @@ static u_int ba[MAXBLOCK];
+@@ -330,6 +411,190 @@ static u_int ba[MAXBLOCK];
  static char likely[MAXBLOCK];
  static char is_ds[MAXBLOCK];
  static char ooo[MAXBLOCK];
@@ -10230,12 +10459,12 @@ index 1e8f261..00adeae 100644
 +static u_int ctr64_eret_pc, ctr64_eret_sp;
 +#define CTR64_WL_YIELD 0xFFFFFFFFu   /* marker in the loop's instruction sequence */
 +#define CTR64_WL_CLOBBER 0x8300FFFEu /* at, v0-v1, a0-a3, t0-t7, t8-t9, ra */
-+static u_int *ctr64_wl_code(u_int a);
++static u_int *ctr64_wl_code(u_int a, unsigned words);
 +/* libultra's osYieldThread: sets its own state to OS_STATE_RUNNABLE (2, halfword at 0x10) and
 + * calls __osEnqueueAndYield, which starts by reading Status (mfc0 t0, $12) */
 +static int ctr64_wl_is_yield(u_int g)
 +{
-+  u_int *c=ctr64_wl_code(g);
++  u_int *c=ctr64_wl_code(g,24);
 +  if(!c) return 0;
 +  int two=-1, sh=0, eay=0;
 +  for(int k=0;k<24;k++) {
@@ -10248,7 +10477,7 @@ index 1e8f261..00adeae 100644
 +    }
 +    else if((x>>26)==3) {
 +      u_int t=(g&0xF0000000)|((x&0x3FFFFFF)<<2);
-+      u_int *e=ctr64_wl_code(t);
++      u_int *e=ctr64_wl_code(t,4);
 +      if(e&&(e[0]==0x40086000||e[1]==0x40086000||e[2]==0x40086000||e[3]==0x40086000)) eay=1;
 +    }
 +  }
@@ -10259,7 +10488,7 @@ index 1e8f261..00adeae 100644
 +{
 +  u_int lo=a&0x1FFFFFFF;
 +  if((a>>29)!=4&&(a>>29)!=5) return 0;  /* kseg0/kseg1 */
-+  if(lo+size>0x800000) return 0;        /* RDRAM only: not registers */
++  if(lo+size>g_dev.rdram.dram_size) return 0;        /* RDRAM only: not registers */
 +  return 1;
 +}
 +/* one instruction of the loop, in execution order; 0: not allowed */
@@ -10294,10 +10523,12 @@ index 1e8f261..00adeae 100644
 +  }
 +  return 1;
 +}
-+static u_int *ctr64_wl_code(u_int a)
++static u_int *ctr64_wl_code(u_int a, unsigned words)
 +{
-+  if(a>=0x80000000&&a<0x80800000-32) return (u_int *)((uintptr_t)g_dev.rdram.dram+a-0x80000000);
-+  return NULL;
++  const u_int offset=a-0x80000000u;
++  const size_t bytes=g_dev.rdram.dram_size;
++  if((offset&3)||offset>=bytes||words>(bytes-offset)/sizeof(u_int)) return NULL;
++  return g_dev.rdram.dram+offset/sizeof(u_int);
 +}
 +/* registers written by an instruction ctr64_wl_insn allows (and JAL) */
 +static uint32_t ctr64_wl_writes(u_int w)
@@ -10316,8 +10547,8 @@ index 1e8f261..00adeae 100644
 +   * the JAL, its return point compiled as a block of its own): read from memory */
 +  const u_int me=start+i*4;
 +  if(ba[i]>=me||me-ba[i]>16*4) return 0;
-+  u_int *lc=ctr64_wl_code(ba[i]-4);
-+  if(!lc||ctr64_wl_code(me)!=lc+1+((me-ba[i])>>2)) return 0;    /* contiguous RDRAM */
++  u_int *lc=ctr64_wl_code(ba[i]-4,1);
++  if(!lc||ctr64_wl_code(me,2)!=lc+1+((me-ba[i])>>2)) return 0;    /* contiguous RDRAM */
 +  {                                         /* not entering a delay slot */
 +    u_int x=lc[0]; int o=x>>26;
 +    if(o==2||o==3||(o==0&&((x&63)==8||(x&63)==9))||o==1||(o>=4&&o<=7)||(o>=0x14&&o<=0x17)||(o==0x11&&((x>>21)&31)==8)) return 0;
@@ -10326,12 +10557,17 @@ index 1e8f261..00adeae 100644
 +  const int len=(me-ba[i])>>2;
 +  /* the loop's instructions in execution order: body, a JAL's delay slot, its getter */
 +  /* (a JAL anywhere else - in a delay slot, inside the getter - is not followed: rejected) */
-+  u_int seq[48]; int n=0, k, yl=0;
++  enum { SEQ_CAPACITY=48, GETTER_LIMIT=8 };
++  u_int seq[SEQ_CAPACITY]; int n=0, k, yl=0;
 +  for(k=0;k<len;k++) {
 +    u_int x=lc[k];
 +    if((x>>26)==3) {                       /* JAL getter */
 +      u_int g=((ba[i]+k*4+4)&0xF0000000)|((x&0x3FFFFFF)<<2);
-+      u_int *gc=ctr64_wl_code(g);
++      /* Reserve one slot per remaining body instruction, including the
++       * call and its delay slot. Only the expansion may use the rest. */
++      const int room=SEQ_CAPACITY-n-(len-k);
++      if(room<1) return 0;
++      u_int *gc=ctr64_wl_code(g,GETTER_LIMIT+1);
 +      if(!gc||k+1>=len||(lc[k+1]>>26)==3) return 0;
 +      if(!yl&&ctr64_wl_is_yield(g)) {      /* JAL osYieldThread: the call is opaque */
 +        seq[n++]=x; seq[n++]=lc[k+1]; seq[n++]=CTR64_WL_YIELD; k++; yl=1;
@@ -10339,7 +10575,8 @@ index 1e8f261..00adeae 100644
 +      }
 +      seq[n++]=x; seq[n++]=lc[k+1]; k++;
 +      int m;
-+      for(m=0;m<8;m++) {
++      for(m=0;m<GETTER_LIMIT;m++) {
++        if(m==room) return 0;
 +        if(gc[m]==0x03e00008) {             /* jr ra; its delay slot */
 +          if((gc[m+1]>>26)==3) return 0;
 +          seq[n++]=gc[m+1];
@@ -10348,7 +10585,7 @@ index 1e8f261..00adeae 100644
 +        if((gc[m]>>26)==3) return 0;
 +        seq[n++]=gc[m];
 +      }
-+      if(m==8) return 0;
++      if(m==GETTER_LIMIT) return 0;
 +      continue;
 +    }
 +    seq[n++]=x;
@@ -10376,7 +10613,7 @@ index 1e8f261..00adeae 100644
  static uint64_t unneeded_reg[MAXBLOCK];
  static uint64_t unneeded_reg_upper[MAXBLOCK];
  static uint64_t branch_unneeded_reg[MAXBLOCK];
-@@ -359,9 +616,113 @@ static char *copy;
+@@ -359,9 +624,113 @@ static char *copy;
  static int expirep;
  static u_int dirty_entry_count;
  static u_int copy_size;
@@ -10419,7 +10656,7 @@ index 1e8f261..00adeae 100644
 + * through dynamic_linker -> get_clean, which walked the whole page list (24% of the dynarec's
 + * time in SSB/MK64 transitions). */
 +static u_int ctr64_ji_gen[4096];
- static struct ll_entry *jump_dirty[4096];
++static struct ll_entry *jump_dirty[4096];
 +static int ctr64_rb_in_idle; /* compiling remembered blocks between frames (ctr64_rb_idle) */
 +int ctr64_fast_compile; /* optional compiler passes skipped (bits, see pass 5); dev switch fastcompile.txt */
 +/* ctr64: dev switch jitlimits.txt "<fast> <cap>": foreground blocks longer than <fast> instructions are
@@ -10486,12 +10723,12 @@ index 1e8f261..00adeae 100644
 +#define CTR64_JI_TOUCH(head) do { } while(0)
 +#endif
 +#if !defined(__3DS__)
-+static struct ll_entry *jump_dirty[4096];
+ static struct ll_entry *jump_dirty[4096];
 +#endif
  static struct ll_entry *jump_out[4096];
  static unsigned char restore_candidate[512];
  
-@@ -380,12 +741,128 @@ static void clear_all_regs(signed char regmap[])
+@@ -380,12 +749,128 @@ static void clear_all_regs(signed char regmap[])
    for (hr=0;hr<HOST_REGS;hr++) regmap[hr]=-1;
  }
  
@@ -10620,7 +10857,7 @@ index 1e8f261..00adeae 100644
  
  // Find a register that is available for two consecutive cycles
  static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
-@@ -397,6 +874,15 @@ static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
+@@ -397,6 +882,15 @@ static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
  
  static int count_free_regs(signed char regmap[])
  {
@@ -10636,7 +10873,7 @@ index 1e8f261..00adeae 100644
    int count=0;
    int hr;
    for(hr=0;hr<HOST_REGS;hr++)
-@@ -410,13 +896,17 @@ static int count_free_regs(signed char regmap[])
+@@ -410,13 +904,17 @@ static int count_free_regs(signed char regmap[])
  
  static void dirty_reg(struct regstat *cur,signed char reg)
  {
@@ -10656,7 +10893,7 @@ index 1e8f261..00adeae 100644
  }
  
  // If we dirty the lower half of a 64 bit register which is now being
-@@ -427,7 +917,12 @@ static void dirty_reg(struct regstat *cur,signed char reg)
+@@ -427,7 +925,12 @@ static void dirty_reg(struct regstat *cur,signed char reg)
  static void flush_dirty_uppers(struct regstat *cur)
  {
    int hr,reg;
@@ -10670,7 +10907,7 @@ index 1e8f261..00adeae 100644
      if((cur->dirty>>hr)&1) {
        reg=cur->regmap[hr];
        if(reg>=64)
-@@ -610,6 +1105,18 @@ static int needed_again(int r, int i)
+@@ -610,6 +1113,18 @@ static int needed_again(int r, int i)
        break;
      }
    }
@@ -10689,7 +10926,7 @@ index 1e8f261..00adeae 100644
    for(;j>=1;j--)
    {
      if(rs1[i+j]==r) rn=j;
-@@ -693,11 +1200,11 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -693,11 +1208,11 @@ static void unneeded_registers(int istart,int iend,int r)
    uint64_t temp_u,temp_uu;
    uint64_t tdep;
    if(iend==slen-1) {
@@ -10703,7 +10940,7 @@ index 1e8f261..00adeae 100644
    }
    for (i=iend;i>=istart;i--)
    {
-@@ -711,7 +1218,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -711,7 +1226,7 @@ static void unneeded_registers(int istart,int iend,int r)
        {
          // Branch out of this block, flush all regs
          u=1;
@@ -10712,7 +10949,7 @@ index 1e8f261..00adeae 100644
          /* Hexagon hack
          if(itype[i]==UJUMP&&rt1[i]==31)
          {
-@@ -753,7 +1260,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -753,7 +1268,7 @@ static void unneeded_registers(int istart,int iend,int r)
            else
            {
              u=1;
@@ -10721,7 +10958,7 @@ index 1e8f261..00adeae 100644
            }
          }
        }
-@@ -766,7 +1273,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -766,7 +1281,7 @@ static void unneeded_registers(int istart,int iend,int r)
            if(itype[i]==RJUMP||itype[i]==UJUMP||(source[i]>>16)==0x1000)
            {
              // Unconditional branch
@@ -10730,7 +10967,7 @@ index 1e8f261..00adeae 100644
            } else {
              // Conditional branch (not taken case)
              temp_u=unneeded_reg[i+2];
-@@ -790,7 +1297,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -790,7 +1305,7 @@ static void unneeded_registers(int istart,int iend,int r)
              else
              {
                temp_u=1;
@@ -10739,7 +10976,7 @@ index 1e8f261..00adeae 100644
              }
            }
            tdep=(~temp_uu>>rt1[i])&1;
-@@ -808,7 +1315,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -808,7 +1323,7 @@ static void unneeded_registers(int istart,int iend,int r)
              unneeded_registers((ba[i]-start)>>2,i-1,r+1);
            }else{
              unneeded_reg[(ba[i]-start)>>2]=1;
@@ -10748,7 +10985,7 @@ index 1e8f261..00adeae 100644
            }
          } /*else*/ if(1) {
            if(itype[i]==RJUMP||itype[i]==UJUMP||(source[i]>>16)==0x1000)
-@@ -841,7 +1348,10 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -841,7 +1356,10 @@ static void unneeded_registers(int istart,int iend,int r)
          //branch_unneeded_reg[i]=b;
          //branch_unneeded_reg_upper[i]=bu;
              // Branch delay slot
@@ -10760,7 +10997,7 @@ index 1e8f261..00adeae 100644
              b|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
              bu|=(1LL<<rt1[i+1])|(1LL<<rt2[i+1]);
              b&=~((1LL<<rs1[i+1])|(1LL<<rs2[i+1]));
-@@ -872,7 +1382,7 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -872,7 +1390,7 @@ static void unneeded_registers(int istart,int iend,int r)
          //branch_unneeded_reg_upper[i]=1;
              } else {
                branch_unneeded_reg[i]=1;
@@ -10769,7 +11006,7 @@ index 1e8f261..00adeae 100644
              }
            }
          }
-@@ -882,13 +1392,13 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -882,13 +1400,13 @@ static void unneeded_registers(int istart,int iend,int r)
      {
        // SYSCALL instruction (software interrupt)
        u=1;
@@ -10785,7 +11022,7 @@ index 1e8f261..00adeae 100644
      }
      //u=uu=1; // DEBUG
      tdep=(~uu>>rt1[i])&1;
-@@ -938,15 +1448,15 @@ static void unneeded_registers(int istart,int iend,int r)
+@@ -938,15 +1456,15 @@ static void unneeded_registers(int istart,int iend,int r)
  static void provisional_32bit(void)
  {
    int i,j;
@@ -10804,7 +11041,7 @@ index 1e8f261..00adeae 100644
        }
      }
      if(i>1)
-@@ -954,7 +1464,7 @@ static void provisional_32bit(void)
+@@ -954,7 +1472,7 @@ static void provisional_32bit(void)
        if(itype[i-2]==CJUMP||itype[i-2]==SJUMP||itype[i-2]==FJUMP) {
          if(likely[i-2]) {
            if(i>2) is32=lastbranch;
@@ -10813,7 +11050,7 @@ index 1e8f261..00adeae 100644
          }
        }
        if((opcode[i-2]&0x2f)==0x05) // BNE/BNEL
-@@ -984,7 +1494,7 @@ static void provisional_32bit(void)
+@@ -984,7 +1502,7 @@ static void provisional_32bit(void)
        for(j=i;j<slen;j++)
        {
          if(ba[j]==start+i*4)
@@ -10822,7 +11059,7 @@ index 1e8f261..00adeae 100644
        }
        is32=temp_is32;
      }
-@@ -1146,7 +1656,7 @@ static void provisional_32bit(void)
+@@ -1146,7 +1664,7 @@ static void provisional_32bit(void)
          if(rt1[i-1]==31) // JAL/JALR
          {
            // Subroutine call will return here, don't alloc any registers
@@ -10831,7 +11068,7 @@ index 1e8f261..00adeae 100644
          }
          else if(i+1<slen)
          {
-@@ -1267,7 +1777,11 @@ static void provisional_r32(void)
+@@ -1267,7 +1785,11 @@ static void provisional_r32(void)
  
      // Dirty registers which are 32-bit, require 32-bit input
      // as they will be written as 32-bit values
@@ -10843,7 +11080,7 @@ index 1e8f261..00adeae 100644
      {
        if(regs[i].regmap_entry[hr]>0&&regs[i].regmap_entry[hr]<64) {
          if((regs[i].was32>>regs[i].regmap_entry[hr])&(regs[i].wasdirty>>hr)&1) {
-@@ -1606,6 +2120,34 @@ static void clean_registers(int istart,int iend,int wr)
+@@ -1606,6 +2128,34 @@ static void clean_registers(int istart,int iend,int wr)
      }
      will_dirty_next=will_dirty_i;
      wont_dirty_next=wont_dirty_i;
@@ -10878,7 +11115,7 @@ index 1e8f261..00adeae 100644
      for(r=0;r<HOST_REGS;r++) {
        if(r!=EXCLUDE_REG) {
          if((regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
-@@ -1646,6 +2188,12 @@ static void clean_registers(int istart,int iend,int wr)
+@@ -1646,6 +2196,12 @@ static void clean_registers(int istart,int iend,int wr)
          if(itype[i]==RJUMP||itype[i]==UJUMP||itype[i]==CJUMP||itype[i]==SJUMP||itype[i]==FJUMP)
          {
            if(i<iend-1&&itype[i]!=RJUMP&&itype[i]!=UJUMP&&(source[i]>>16)!=0x1000) {
@@ -10891,7 +11128,7 @@ index 1e8f261..00adeae 100644
              for(r=0;r<HOST_REGS;r++) {
                if(r!=EXCLUDE_REG) {
                  if(regs[i].regmap[r]==regmap_pre[i+2][r]) {
-@@ -1653,11 +2201,18 @@ static void clean_registers(int istart,int iend,int wr)
+@@ -1653,11 +2209,18 @@ static void clean_registers(int istart,int iend,int wr)
                  }else {/*DebugMessage(M64MSG_VERBOSE, "i: %x (%d) mismatch(+2): %d",start+i*4,i,r); / *assert(!((wont_dirty_i>>r)&1));*/}
                }
              }
@@ -10910,7 +11147,7 @@ index 1e8f261..00adeae 100644
              for(r=0;r<HOST_REGS;r++) {
                if(r!=EXCLUDE_REG) {
                  if(regs[i].regmap[r]==regmap_pre[i+1][r]) {
-@@ -1665,6 +2220,7 @@ static void clean_registers(int istart,int iend,int wr)
+@@ -1665,6 +2228,7 @@ static void clean_registers(int istart,int iend,int wr)
                  }else {/*DebugMessage(M64MSG_VERBOSE, "i: %x (%d) mismatch(+1): %d",start+i*4,i,r);/ *assert(!((wont_dirty_i>>r)&1));*/}
                }
              }
@@ -10918,7 +11155,7 @@ index 1e8f261..00adeae 100644
            }
          }
          #endif
-@@ -1673,8 +2229,23 @@ static void clean_registers(int istart,int iend,int wr)
+@@ -1673,8 +2237,23 @@ static void clean_registers(int istart,int iend,int wr)
      // Deal with changed mappings
      temp_will_dirty=will_dirty_i;
      temp_wont_dirty=wont_dirty_i;
@@ -10942,7 +11179,7 @@ index 1e8f261..00adeae 100644
          int nr;
          if(regs[i].regmap[r]==regmap_pre[i][r]) {
            if(wr) {
-@@ -1760,7 +2331,7 @@ static int get_final_value(int hr, int i, int *value)
+@@ -1760,7 +2339,7 @@ static int get_final_value(int hr, int i, int *value)
    }
  }
  
@@ -10951,7 +11188,7 @@ index 1e8f261..00adeae 100644
  {
    if((u_int)addr>=start && (u_int)addr<start+slen*4-4)
    {
-@@ -1855,13 +2426,13 @@ static void alloc_all(struct regstat *cur,int i)
+@@ -1855,13 +2434,13 @@ static void alloc_all(struct regstat *cur,int i)
           ((cur->regmap[hr]&63)!=rt1[i])&&((cur->regmap[hr]&63)!=rt2[i]))
        {
          cur->regmap[hr]=-1;
@@ -10967,7 +11204,7 @@ index 1e8f261..00adeae 100644
        }
      }
    }
-@@ -1892,15 +2463,13 @@ static void add_stub(int type,intptr_t addr,intptr_t retaddr,int a,intptr_t b,in
+@@ -1892,15 +2471,13 @@ static void add_stub(int type,intptr_t addr,intptr_t retaddr,int a,intptr_t b,in
  
  static void remove_hash(u_int vaddr)
  {
@@ -10989,7 +11226,7 @@ index 1e8f261..00adeae 100644
  }
  
  /**** Interpreted opcodes ****/
-@@ -1937,6 +2506,14 @@ void* ERET_new(void)
+@@ -1937,6 +2514,14 @@ void* ERET_new(void)
      {
          state->cp0_regs[CP0_STATUS_REG] &= ~CP0_STATUS_EXL;
          state->pcaddr = state->cp0_regs[CP0_EPC_REG];
@@ -11004,7 +11241,7 @@ index 1e8f261..00adeae 100644
      }
      r4300->llbit = 0;
      r4300->delay_slot = 0;
-@@ -1962,31 +2539,55 @@ void* ERET_new(void)
+@@ -1962,31 +2547,55 @@ void* ERET_new(void)
      }
  }
  
@@ -11064,7 +11301,7 @@ index 1e8f261..00adeae 100644
      }
    }
    cached_interp_TLBWI();
-@@ -1995,15 +2596,19 @@ static void TLBWI_new(int pcaddr, int count)
+@@ -1995,15 +2604,19 @@ static void TLBWI_new(int pcaddr, int count)
    //DebugMessage(M64MSG_VERBOSE, "TLBWI: start_odd=%x end_odd=%x phys_odd=%x v=%d d=%d",r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].start_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].end_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].phys_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].v_odd,r4300->cp0.tlb.entries[state->cp0_regs[CP0_INDEX_REG]&0x3F].d_odd);
    /* Combine r4300->cp0.tlb.LUT_r, r4300->cp0.tlb.LUT_w, and invalid_code into a single table
       for fast look up. */
@@ -11086,7 +11323,7 @@ index 1e8f261..00adeae 100644
            state->memory_map[i]|=WRITE_PROTECT; // Write protect
          }else{
            assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
-@@ -2016,15 +2621,19 @@ static void TLBWI_new(int pcaddr, int count)
+@@ -2016,15 +2629,19 @@ static void TLBWI_new(int pcaddr, int count)
      }
      //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
    }
@@ -11108,7 +11345,7 @@ index 1e8f261..00adeae 100644
            state->memory_map[i]|=WRITE_PROTECT; // Write protect
          }else{
            assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
-@@ -2042,44 +2651,100 @@ static void TLBWI_new(int pcaddr, int count)
+@@ -2042,44 +2659,100 @@ static void TLBWI_new(int pcaddr, int count)
  
  static void TLBWR_new(int pcaddr, int count)
  {
@@ -11215,7 +11452,7 @@ index 1e8f261..00adeae 100644
            state->memory_map[i]|=WRITE_PROTECT; // Write protect
          }else{
            assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
-@@ -2092,15 +2757,19 @@ static void TLBWR_new(int pcaddr, int count)
+@@ -2092,15 +2765,19 @@ static void TLBWR_new(int pcaddr, int count)
      }
      //DebugMessage(M64MSG_VERBOSE, "memory_map[%x]: %8x (+%8x)",i,state->memory_map[i],state->memory_map[i]<<2);
    }
@@ -11237,7 +11474,7 @@ index 1e8f261..00adeae 100644
            state->memory_map[i]|=WRITE_PROTECT; // Write protect
          }else{
            assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
-@@ -2116,6 +2785,10 @@ static void TLBWR_new(int pcaddr, int count)
+@@ -2116,6 +2793,10 @@ static void TLBWR_new(int pcaddr, int count)
    UPDATE_COUNT_OUT
  }
  
@@ -11248,7 +11485,7 @@ index 1e8f261..00adeae 100644
  static void MFC0_new(int copr, int count)
  {
    UPDATE_COUNT_IN
-@@ -2124,13 +2797,58 @@ static void MFC0_new(int copr, int count)
+@@ -2124,13 +2805,58 @@ static void MFC0_new(int copr, int count)
    UPDATE_COUNT_OUT
  }
  
@@ -11307,7 +11544,7 @@ index 1e8f261..00adeae 100644
    UPDATE_COUNT_OUT
  }
  
-@@ -2150,10 +2868,16 @@ static unsigned int hshift(uint32_t address)
+@@ -2150,10 +2876,16 @@ static unsigned int hshift(uint32_t address)
      return ((address & 2) ^ 2) << 3;
  }
  
@@ -11324,7 +11561,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    unsigned int shift = bshift(state->address);
-@@ -2167,6 +2891,7 @@ static void read_hword_new(int pcaddr, int count)
+@@ -2167,6 +2899,7 @@ static void read_hword_new(int pcaddr, int count)
  {
    uint32_t value;
    UPDATE_COUNT_IN
@@ -11332,7 +11569,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    unsigned int shift = hshift(state->address);
-@@ -2180,6 +2905,7 @@ static void read_word_new(int pcaddr, int count)
+@@ -2180,6 +2913,7 @@ static void read_word_new(int pcaddr, int count)
  {
    uint32_t value;
    UPDATE_COUNT_IN
@@ -11340,7 +11577,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    if (r4300_read_aligned_word(r4300, state->address, &value)) {
-@@ -2191,6 +2917,7 @@ static void read_word_new(int pcaddr, int count)
+@@ -2191,6 +2925,7 @@ static void read_word_new(int pcaddr, int count)
  static void read_dword_new(int pcaddr, int count)
  {
    UPDATE_COUNT_IN
@@ -11348,7 +11585,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    r4300_read_aligned_dword(r4300, state->address, (uint64_t*)&state->rdword);
-@@ -2200,6 +2927,7 @@ static void read_dword_new(int pcaddr, int count)
+@@ -2200,6 +2935,7 @@ static void read_dword_new(int pcaddr, int count)
  static void write_byte_new(int pcaddr, int count)
  {
    UPDATE_COUNT_IN
@@ -11356,7 +11593,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    unsigned int shift = bshift(state->address);
-@@ -2211,6 +2939,7 @@ static void write_byte_new(int pcaddr, int count)
+@@ -2211,6 +2947,7 @@ static void write_byte_new(int pcaddr, int count)
  static void write_hword_new(int pcaddr, int count)
  {
    UPDATE_COUNT_IN
@@ -11364,7 +11601,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    unsigned int shift = hshift(state->address);
-@@ -2222,6 +2951,7 @@ static void write_hword_new(int pcaddr, int count)
+@@ -2222,6 +2959,7 @@ static void write_hword_new(int pcaddr, int count)
  static void write_word_new(int pcaddr, int count)
  {
    UPDATE_COUNT_IN
@@ -11372,7 +11609,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    r4300_write_aligned_word(r4300, state->address, state->wword, UINT32_C(0xffffffff));
-@@ -2231,6 +2961,7 @@ static void write_word_new(int pcaddr, int count)
+@@ -2231,6 +2969,7 @@ static void write_word_new(int pcaddr, int count)
  static void write_dword_new(int pcaddr, int count)
  {
    UPDATE_COUNT_IN
@@ -11380,7 +11617,7 @@ index 1e8f261..00adeae 100644
    state->pcaddr = pcaddr&~1;
    r4300->delay_slot = pcaddr & 1;
    /* NOTE: in dynarec, we only need an all-one mask */
-@@ -2395,7 +3126,7 @@ static void tlb_speed_hacks()
+@@ -2395,7 +3134,7 @@ static void tlb_speed_hacks()
        rom_addr=(uintptr_t)ROM_COPY;
      }
      #endif
@@ -11389,7 +11626,7 @@ index 1e8f261..00adeae 100644
        for(n=0x7F000;n<0x80000;n++) {
          g_dev.r4300.new_dynarec_hot_state.memory_map[n]=(((uintptr_t)(rom_addr+addr-0x7F000000))>>2)|WRITE_PROTECT;
        }
-@@ -2406,13 +3137,14 @@ static void tlb_speed_hacks()
+@@ -2406,13 +3145,14 @@ static void tlb_speed_hacks()
  /**** Linker ****/
  u_int verify_dirty(struct ll_entry * head)
  {
@@ -11407,7 +11644,7 @@ index 1e8f261..00adeae 100644
    }
    else if((signed int)head->start>=(signed int)0xC0000000) {
      unsigned int page=head->start>>12;
-@@ -2430,17 +3162,73 @@ u_int verify_dirty(struct ll_entry * head)
+@@ -2430,17 +3170,73 @@ u_int verify_dirty(struct ll_entry * head)
    else
      assert(0);
  
@@ -11482,7 +11719,7 @@ index 1e8f261..00adeae 100644
    assert(new_entry!=NULL);
    new_entry->vaddr=vaddr;
    new_entry->reg32=reg32;
-@@ -2449,8 +3237,46 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
+@@ -2449,8 +3245,46 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
    new_entry->start=start;
    new_entry->copy=copy;
    new_entry->length=length;
@@ -11518,18 +11755,18 @@ index 1e8f261..00adeae 100644
 +#endif
 +#if defined(__3DS__)
 +  while(__sync_lock_test_and_set(&ctr64_ll_lock,1)) { }
-   new_entry->next=*head;
++  new_entry->next=*head;
 +  __sync_synchronize(); /* the entry is complete before a reader can see it */
-   *head=new_entry;
++  *head=new_entry;
 +  __sync_lock_release(&ctr64_ll_lock);
 +#else
-+  new_entry->next=*head;
-+  *head=new_entry;
+   new_entry->next=*head;
+   *head=new_entry;
 +#endif
    return new_entry;
  }
  
-@@ -2464,6 +3290,7 @@ static void ll_remove_matching_addrs(struct ll_entry **head,intptr_t addr,int sh
+@@ -2464,6 +3298,7 @@ static void ll_remove_matching_addrs(struct ll_entry **head,intptr_t addr,int sh
  {
    struct ll_entry **cur=head;
    struct ll_entry *next;
@@ -11537,7 +11774,7 @@ index 1e8f261..00adeae 100644
    while(*cur) {
      if((((uintptr_t)((*cur)->addr)-(uintptr_t)base_addr)>>shift)==((addr-(uintptr_t)base_addr)>>shift) ||
         (((uintptr_t)((*cur)->addr)-(uintptr_t)base_addr-MAX_OUTPUT_BLOCK_SIZE)>>shift)==((addr-(uintptr_t)base_addr)>>shift))
-@@ -2496,6 +3323,7 @@ static void ll_clear(struct ll_entry **head)
+@@ -2496,6 +3331,7 @@ static void ll_clear(struct ll_entry **head)
  {
    struct ll_entry *cur;
    struct ll_entry *next;
@@ -11545,7 +11782,7 @@ index 1e8f261..00adeae 100644
    if((cur=*head)) {
      *head=0;
      while(cur) {
-@@ -2528,7 +3356,11 @@ static void ll_kill_pointers(struct ll_entry *head,intptr_t addr,int shift)
+@@ -2528,7 +3364,11 @@ static void ll_kill_pointers(struct ll_entry *head,intptr_t addr,int shift)
        inv_debug("EXP: Kill pointer at %x (%x)\n",(intptr_t)head->addr,head->vaddr);
        uintptr_t host_addr=(intptr_t)kill_pointer(head->addr);
        #if NEW_DYNAREC == NEW_DYNAREC_ARM
@@ -11557,7 +11794,7 @@ index 1e8f261..00adeae 100644
        #else
          /* avoid unused variable warning */
          (void)host_addr;
-@@ -2555,17 +3387,135 @@ static struct ll_entry *get_clean(struct r4300_core* r4300,u_int vaddr,u_int fla
+@@ -2555,17 +3395,135 @@ static struct ll_entry *get_clean(struct r4300_core* r4300,u_int vaddr,u_int fla
    u_int page=(vaddr^0x80000000)>>12;
    if(page>262143&&r4300->cp0.tlb.LUT_r[vaddr>>12]) page=(r4300->cp0.tlb.LUT_r[vaddr>>12]^0x80000000)>>12;
    if(page>2048) page=2048+(page&2047);
@@ -11697,7 +11934,7 @@ index 1e8f261..00adeae 100644
  static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int flags)
  {
    u_int page=(vaddr^0x80000000)>>12;
-@@ -2574,13 +3524,97 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
+@@ -2574,13 +3532,97 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
    if(page>2048) page=2048+(page&2047);
    if(vpage>262143&&r4300->cp0.tlb.LUT_r[vaddr>>12]) vpage&=2047; // jump_dirty uses a hash of the virtual address instead
    if(vpage>2048) vpage=2048+(vpage&2047);
@@ -11796,7 +12033,7 @@ index 1e8f261..00adeae 100644
            r4300->cached_interp.invalid_code[vaddr>>12]=0;
            r4300->new_dynarec_hot_state.memory_map[vaddr>>12]|=WRITE_PROTECT;
            if(vpage<2048) {
-@@ -2591,20 +3625,532 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
+@@ -2591,20 +3633,532 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
              restore_candidate[vpage>>3]|=1<<(vpage&7);
            }
            else restore_candidate[page>>3]|=1<<(page&7);
@@ -11814,9 +12051,9 @@ index 1e8f261..00adeae 100644
      head=head->next;
    }
 +  ctr64_dirty_stat[ctr64_seen==0?3:ctr64_seen==1?2:1]++; /* none / expiring / code changed */
-+  return NULL;
-+}
-+
+   return NULL;
+ }
+ 
 +#if defined(__3DS__)
 +/* ctr64: interpret first, compile when hot. A block compile costs ~20k ARM instructions per MIPS
 + * instruction (0.7 ms a block on a New 3DS): entering an area compiled ~2800 blocks in a second
@@ -12205,9 +12442,9 @@ index 1e8f261..00adeae 100644
 +    return NULL;
 +  }
 +  if(ctr64_interp_wanted(vaddr)>0) return ctr64_interp_entry(vaddr);
-   return NULL;
- }
- 
++  return NULL;
++}
++
 +/* Interprets from ctr64_interp_pc, block by block, until code that is compiled or should be;
 + * returns where to continue (called from ctr64_interp_stub, cycle count in memory). */
 +void *ctr64_interp_run(void)
@@ -12329,7 +12566,7 @@ index 1e8f261..00adeae 100644
  
  #ifndef DISABLE_BLOCK_LINKING
    head=get_clean(r4300,vaddr,~0);
-@@ -2617,38 +4163,47 @@ void *dynamic_linker(void * src, u_int vaddr)
+@@ -2617,38 +4171,47 @@ void *dynamic_linker(void * src, u_int vaddr)
        add_link(vaddr, add_pointer(src_rw,head->addr));
      }
  #else
@@ -12388,7 +12625,7 @@ index 1e8f261..00adeae 100644
    int r=new_recompile_block(vaddr);
    if(r==0) return dynamic_linker(src,vaddr);
    // Execute in unmapped page, generate pagefault execption
-@@ -2663,6 +4218,45 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -2663,6 +4226,45 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
  {
    struct r4300_core* r4300 = &g_dev.r4300;
    struct ll_entry *head;
@@ -12434,7 +12671,7 @@ index 1e8f261..00adeae 100644
  
  #ifndef DISABLE_BLOCK_LINKING
    head=get_clean(r4300,vaddr,~0);
-@@ -2675,35 +4269,43 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -2675,35 +4277,43 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
        add_link(vaddr, add_pointer(src_rw,head->addr));
      }
  #else
@@ -12489,7 +12726,7 @@ index 1e8f261..00adeae 100644
      return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  
-@@ -2719,32 +4321,43 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -2719,32 +4329,43 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
  
  // Get address from virtual address
  // This is called from the recompiled JR/JALR instructions
@@ -12543,7 +12780,7 @@ index 1e8f261..00adeae 100644
    int r=new_recompile_block(vaddr);
    if(r==0) return get_addr(vaddr);
    // Execute in unmapped page, generate pagefault execption
-@@ -2758,28 +4371,277 @@ void *get_addr(u_int vaddr)
+@@ -2758,28 +4379,277 @@ void *get_addr(u_int vaddr)
  // Look up address in hash table first
  void *get_addr_ht(u_int vaddr)
  {
@@ -12830,7 +13067,7 @@ index 1e8f261..00adeae 100644
      }
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
-@@ -2787,15 +4649,18 @@ void *get_addr_32(u_int vaddr,u_int flags)
+@@ -2787,15 +4657,18 @@ void *get_addr_32(u_int vaddr,u_int flags)
    head=get_dirty(r4300,vaddr,flags);
    if(head!=NULL){
       if(head->reg32==0) {
@@ -12854,7 +13091,7 @@ index 1e8f261..00adeae 100644
    int r=new_recompile_block(vaddr);
    if(r==0) return get_addr(vaddr);
    // Execute in unmapped page, generate pagefault execption
-@@ -2811,14 +4676,11 @@ void *get_addr_32(u_int vaddr,u_int flags)
+@@ -2811,14 +4684,11 @@ void *get_addr_32(u_int vaddr,u_int flags)
  static void *check_addr(u_int vaddr)
  {
    struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
@@ -12874,7 +13111,7 @@ index 1e8f261..00adeae 100644
    }
  
    struct r4300_core* r4300 = &g_dev.r4300;
-@@ -2826,22 +4688,18 @@ static void *check_addr(u_int vaddr)
+@@ -2826,22 +4696,18 @@ static void *check_addr(u_int vaddr)
    head=get_clean(r4300,vaddr,~0);
    if(head!=NULL){
      if((((uintptr_t)head->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2))>0x60000000+(MAX_OUTPUT_BLOCK_SIZE<<(32-TARGET_SIZE_2))) {
@@ -12909,7 +13146,7 @@ index 1e8f261..00adeae 100644
        }
        return head->addr;
      }
-@@ -2849,6 +4707,147 @@ static void *check_addr(u_int vaddr)
+@@ -2849,6 +4715,147 @@ static void *check_addr(u_int vaddr)
    return NULL;
  }
  
@@ -13057,7 +13294,7 @@ index 1e8f261..00adeae 100644
  // This is called when we write to a compiled block (see do_invstub)
  static void invalidate_page(u_int page)
  {
-@@ -2856,6 +4855,10 @@ static void invalidate_page(u_int page)
+@@ -2856,6 +4863,10 @@ static void invalidate_page(u_int page)
    struct ll_entry *next;
    head=jump_in[page];
    jump_in[page]=0;
@@ -13068,7 +13305,7 @@ index 1e8f261..00adeae 100644
    while(head!=NULL) {
      inv_debug("INVALIDATE: %x\n",head->vaddr);
      remove_hash(head->vaddr);
-@@ -2869,7 +4872,11 @@ static void invalidate_page(u_int page)
+@@ -2869,7 +4880,11 @@ static void invalidate_page(u_int page)
      inv_debug("INVALIDATE: kill pointer to %x (%x)\n",head->vaddr,(intptr_t)head->addr);
        uintptr_t host_addr=(intptr_t)kill_pointer(head->addr);
      #if NEW_DYNAREC == NEW_DYNAREC_ARM
@@ -13080,7 +13317,7 @@ index 1e8f261..00adeae 100644
      #else
        /* avoid unused variable warning */
        (void)host_addr;
-@@ -2880,8 +4887,42 @@ static void invalidate_page(u_int page)
+@@ -2880,8 +4895,42 @@ static void invalidate_page(u_int page)
    }
  }
  
@@ -13123,7 +13360,7 @@ index 1e8f261..00adeae 100644
    u_int page;
    page=block^0x80000;
    if(block<0x100000&&page>262143&&g_dev.r4300.cp0.tlb.LUT_r[block]) page=(g_dev.r4300.cp0.tlb.LUT_r[block]^0x80000000)>>12;
-@@ -2902,11 +4943,22 @@ void invalidate_block(u_int block)
+@@ -2902,11 +4951,22 @@ void invalidate_block(u_int block)
      }
      if((signed int)head->vaddr>=(signed int)0xC0000000) {
        assert(page<2048);
@@ -13146,7 +13383,7 @@ index 1e8f261..00adeae 100644
      }
      else if((signed int)head->vaddr>=(signed int)0x80800000) {
        assert(page>=2048);
-@@ -2924,9 +4976,13 @@ void invalidate_block(u_int block)
+@@ -2924,9 +4984,13 @@ void invalidate_block(u_int block)
      head=head->next;
    }
  
@@ -13160,7 +13397,7 @@ index 1e8f261..00adeae 100644
    // Invalidate the adjacent pages if a block crosses a 4K boundary
    while(first<page) {
      invalidate_page(first);
-@@ -2943,6 +4999,11 @@ void invalidate_block(u_int block)
+@@ -2943,6 +5007,11 @@ void invalidate_block(u_int block)
    if(block<0x100000) {
      g_dev.r4300.cached_interp.invalid_code[block]=1;
    }
@@ -13172,7 +13409,7 @@ index 1e8f261..00adeae 100644
    // If there is a valid TLB entry for this page, remove write protect
    if(block<0x100000&&g_dev.r4300.cp0.tlb.LUT_w[block]) {
      assert(g_dev.r4300.cp0.tlb.LUT_r[block]==g_dev.r4300.cp0.tlb.LUT_w[block]);
-@@ -2953,7 +5014,44 @@ void invalidate_block(u_int block)
+@@ -2953,7 +5022,44 @@ void invalidate_block(u_int block)
    }
    else if(block>=0x80000&&block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
    #ifdef USE_MINI_HT
@@ -13217,7 +13454,7 @@ index 1e8f261..00adeae 100644
    #endif
  }
  
-@@ -2961,6 +5059,11 @@ void invalidate_block(u_int block)
+@@ -2961,6 +5067,11 @@ void invalidate_block(u_int block)
  // Anything could have changed, so invalidate everything.
  static void invalidate_all_pages(void)
  {
@@ -13229,7 +13466,7 @@ index 1e8f261..00adeae 100644
    u_int page;
    for(page=0;page<4096;page++)
      invalidate_page(page);
-@@ -2976,12 +5079,19 @@ static void invalidate_all_pages(void)
+@@ -2976,12 +5087,19 @@ static void invalidate_all_pages(void)
    #endif
    #ifdef USE_MINI_HT
    memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
@@ -13250,7 +13487,7 @@ index 1e8f261..00adeae 100644
          g_dev.r4300.new_dynarec_hot_state.memory_map[page]|=WRITE_PROTECT; // Write protect
      }
      else g_dev.r4300.new_dynarec_hot_state.memory_map[page]=(uintptr_t)-1;
-@@ -2996,14 +5106,25 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
+@@ -2996,14 +5114,25 @@ void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t addre
      size_t begin;
      size_t end;
  
@@ -13276,7 +13513,7 @@ index 1e8f261..00adeae 100644
  
          for(i = begin; i <= end; ++i) {
              if(r4300->cached_interp.invalid_code[i] == 0) {
-@@ -3065,11 +5186,9 @@ void clean_blocks(u_int page)
+@@ -3065,11 +5194,9 @@ void clean_blocks(u_int page)
                struct ll_entry *clean_head=ll_add_32(jump_in+ppage,head->vaddr,head->reg32,head->clean_addr,head->clean_addr,head->start,head->copy,head->length);
                struct ll_entry **ht_bin=hash_table[((head->vaddr>>16)^head->vaddr)&0xFFFF];
                if(!head->reg32) {
@@ -13291,7 +13528,7 @@ index 1e8f261..00adeae 100644
                  }
                }
              }
-@@ -3092,17 +5211,35 @@ void* cop1_unusable(void)
+@@ -3092,17 +5219,35 @@ void* cop1_unusable(void)
      return get_addr_ht(state->pcaddr);
  }
  
@@ -13328,7 +13565,7 @@ index 1e8f261..00adeae 100644
      {
          for(int i=0;i<32;i++)
          {
-@@ -3692,7 +5829,7 @@ static void delayslot_alloc(struct regstat *current,int i)
+@@ -3692,7 +5837,7 @@ static void delayslot_alloc(struct regstat *current,int i)
      case SPAN:
        assem_debug("jump in the delay slot.  this shouldn't happen.");//exit(1);
        DebugMessage(M64MSG_VERBOSE, "Disabled speculative precompilation");
@@ -13337,7 +13574,7 @@ index 1e8f261..00adeae 100644
        ccadj[i-1]+=1;
        break;
      case IMM16:
-@@ -3794,9 +5931,56 @@ static void pagespan_alloc(struct regstat *current,int i)
+@@ -3794,9 +5939,56 @@ static void pagespan_alloc(struct regstat *current,int i)
  }
  
  /**** Assembler utils ****/
@@ -13395,7 +13632,7 @@ index 1e8f261..00adeae 100644
    for(hr=0;hr<HOST_REGS;hr++) {
      if(hr!=EXCLUDE_REG) {
        if(pre[hr]!=entry[hr]) {
-@@ -3807,8 +5991,8 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+@@ -3807,8 +5999,8 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
                  if(!((u>>pre[hr])&1)) {
                    emit_storereg(pre[hr],hr);
                    if( ((is32>>pre[hr])&1) && !((uu>>pre[hr])&1) ) {
@@ -13406,7 +13643,7 @@ index 1e8f261..00adeae 100644
                    }
                  }
                }else{
-@@ -3839,13 +6023,18 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+@@ -3839,13 +6031,18 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
        }
      }
    }
@@ -13426,7 +13663,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG) {
        if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
          if((i_dirty>>hr)&1) {
-@@ -3853,11 +6042,11 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
+@@ -3853,11 +6050,11 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
              emit_storereg(i_regmap[hr],hr);
              if(((i_is32>>i_regmap[hr])&1)) {
                #ifdef DESTRUCTIVE_WRITEBACK
@@ -13442,7 +13679,7 @@ index 1e8f261..00adeae 100644
                #endif
              }
            }else{
-@@ -3873,7 +6062,7 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
+@@ -3873,7 +6070,7 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
  
  // Write out dirty registers that we need to reload (pair with load_needed_regs)
  // This writes the registers not written by store_regs_bt
@@ -13451,7 +13688,7 @@ index 1e8f261..00adeae 100644
  {
    int hr;
    int t=(addr-start)>>2;
-@@ -3886,11 +6075,11 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
+@@ -3886,11 +6083,11 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
                emit_storereg(i_regmap[hr],hr);
                if(((i_is32>>i_regmap[hr])&1)) {
                  #ifdef DESTRUCTIVE_WRITEBACK
@@ -13467,7 +13704,7 @@ index 1e8f261..00adeae 100644
                  #endif
                }
              }else{
-@@ -3910,18 +6099,22 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
+@@ -3910,18 +6107,22 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
  // This is useful where we have a 32-bit value in a register, and want to
  // keep it in a 32-bit register, but can't guarantee that it won't be read
  // as a 64-bit value later.
@@ -13493,7 +13730,7 @@ index 1e8f261..00adeae 100644
              }
            }
          }
-@@ -3934,7 +6127,11 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+@@ -3934,7 +6135,11 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
  {
    //if(dirty_pre==dirty) return;
    int hr,reg;
@@ -13505,7 +13742,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG) {
        reg=pre[hr];
        if(((~u)>>(reg&63))&1) {
-@@ -3943,8 +6140,8 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+@@ -3943,8 +6148,8 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
              if(reg<64) {
                emit_storereg(reg,hr);
                if( ((is32_pre&~uu)>>reg)&1 ) {
@@ -13516,7 +13753,7 @@ index 1e8f261..00adeae 100644
                }
              } else {
                emit_storereg(reg,hr);
-@@ -3958,18 +6155,22 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+@@ -3958,18 +6163,22 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
  #endif
  
  // Write out a single register
@@ -13542,7 +13779,7 @@ index 1e8f261..00adeae 100644
              }
            }else{
              emit_storereg(r|64,hr);
-@@ -3981,7 +6182,7 @@ static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64
+@@ -3981,7 +6190,7 @@ static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64
  }
  
  // Store dirty registers prior to branch
@@ -13551,7 +13788,7 @@ index 1e8f261..00adeae 100644
  {
    if(internal_branch(i_is32,addr))
    {
-@@ -3997,11 +6198,11 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
+@@ -3997,11 +6206,11 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
                    emit_storereg(i_regmap[hr],hr);
                    if(((i_is32>>i_regmap[hr])&1) && !((unneeded_reg_upper[t]>>i_regmap[hr])&1)) {
                      #ifdef DESTRUCTIVE_WRITEBACK
@@ -13567,7 +13804,7 @@ index 1e8f261..00adeae 100644
                      #endif
                    }
                  }
-@@ -4024,7 +6225,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
+@@ -4024,7 +6233,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
  }
  
  // Load all needed registers for branch target
@@ -13576,7 +13813,7 @@ index 1e8f261..00adeae 100644
  {
    //if(addr>=start && addr<(start+slen*4))
    if(internal_branch(i_is32,addr))
-@@ -4064,7 +6265,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+@@ -4064,7 +6273,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
            if((i_is32>>(regs[t].regmap_entry[hr]&63))&1) {
              int lr=get_reg(regs[t].regmap_entry,regs[t].regmap_entry[hr]-64);
              if(lr<0) {
@@ -13585,7 +13822,7 @@ index 1e8f261..00adeae 100644
              }
              else
              {
-@@ -4079,7 +6280,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+@@ -4079,7 +6288,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
          else if((i_is32>>(regs[t].regmap_entry[hr]&63))&1) {
            int lr=get_reg(regs[t].regmap_entry,regs[t].regmap_entry[hr]-64);
            if(lr<0) {
@@ -13594,7 +13831,7 @@ index 1e8f261..00adeae 100644
            }
            else
            {
-@@ -4097,6 +6298,54 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+@@ -4097,6 +6306,54 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
  static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,int rs2)
  {
    int hr;
@@ -13649,7 +13886,7 @@ index 1e8f261..00adeae 100644
    // Load 32-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
      if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
-@@ -4126,7 +6375,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
+@@ -4126,7 +6383,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
              if(lr>=0)
                emit_sarimm(lr,31,hr);
              else
@@ -13658,7 +13895,7 @@ index 1e8f261..00adeae 100644
            }
            else
            {
-@@ -4143,7 +6392,11 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+@@ -4143,7 +6400,11 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
  {
    int hr;
    // Load 32-bit regs
@@ -13670,7 +13907,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
        //if(entry[hr]!=regmap[hr]) {
        if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
-@@ -4162,7 +6415,11 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+@@ -4162,7 +6423,11 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
      }
    }
    // Load 64-bit regs
@@ -13682,7 +13919,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
        //if(entry[hr]!=regmap[hr]) {
        if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
-@@ -4194,7 +6451,11 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+@@ -4194,7 +6459,11 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
  {
    int hr;
    // Load 32-bit regs
@@ -13694,7 +13931,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG&&regmap[hr]>=0&&((dirty>>hr)&1)) {
        if(((isconst>>hr)&1)&&regmap[hr]<64&&regmap[hr]>0) {
          int value=constmap[i][hr];
-@@ -4208,7 +6469,11 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+@@ -4208,7 +6477,11 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
      }
    }
    // Load 64-bit regs
@@ -13706,7 +13943,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG&&regmap[hr]>=0&&((dirty>>hr)&1)) {
        if(((isconst>>hr)&1)&&regmap[hr]>64) {
          if((is32>>(regmap[hr]&63))&1) {
-@@ -4297,7 +6562,7 @@ static void load_regs_entry(int t)
+@@ -4297,7 +6570,7 @@ static void load_regs_entry(int t)
        if((regs[t].was32>>(regs[t].regmap_entry[hr]&63))&1) {
          int lr=get_reg(regs[t].regmap_entry,regs[t].regmap_entry[hr]-64);
          if(lr<0) {
@@ -13715,7 +13952,7 @@ index 1e8f261..00adeae 100644
          }
          else
          {
-@@ -4317,7 +6582,11 @@ static void load_regs_entry(int t)
+@@ -4317,7 +6590,11 @@ static void load_regs_entry(int t)
  static void loop_preload(signed char pre[],signed char entry[])
  {
    int hr;
@@ -13727,7 +13964,7 @@ index 1e8f261..00adeae 100644
      if(hr!=EXCLUDE_REG) {
        if(pre[hr]!=entry[hr]) {
          if(entry[hr]>=0) {
-@@ -4548,6 +6817,21 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
+@@ -4548,6 +6825,21 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
      *adj=0;
    }
    count=ccadj[i];
@@ -13749,7 +13986,7 @@ index 1e8f261..00adeae 100644
    if(taken==TAKEN && i==(ba[i]-start)>>2 && source[i+1]==0) {
      // Idle loop
      idle=(intptr_t)out;
-@@ -4974,6 +7258,32 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
+@@ -4974,6 +7266,32 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
    int rth=get_reg(i_regs->regmap,target|64);
    int rt=get_reg(i_regs->regmap,target);
  
@@ -13782,7 +14019,7 @@ index 1e8f261..00adeae 100644
  #if NEW_DYNAREC <= NEW_DYNAREC_X64
    if(addr_const)
      emit_writeword_imm(addr_const,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.address);
-@@ -5104,20 +7414,35 @@ static void do_writestub(int n)
+@@ -5104,20 +7422,35 @@ static void do_writestub(int n)
    emit_writeword(addr,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.address);
  
    intptr_t ftable=0;
@@ -13818,7 +14055,7 @@ index 1e8f261..00adeae 100644
      emit_writeword(rt,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword);
      emit_writeword(r?rth:rt,((intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword)+4);
    }
-@@ -5140,6 +7465,13 @@ static void do_writestub(int n)
+@@ -5140,6 +7473,13 @@ static void do_writestub(int n)
      emit_writeword(r?rth:rt,((intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword)+4);
    }
  
@@ -13832,7 +14069,7 @@ index 1e8f261..00adeae 100644
    int cc=get_reg(i_regmap,CCREG);
    if(cc>=0) {
      emit_storereg(CCREG,cc);
-@@ -5177,6 +7509,21 @@ static void do_writestub(int n)
+@@ -5177,6 +7517,21 @@ static void do_writestub(int n)
    emit_jmp(stubs[n][2]); // return address
  }
  
@@ -13854,7 +14091,7 @@ index 1e8f261..00adeae 100644
  static void inline_writestub(int type, int i, u_int addr_const, char addr, struct regstat *i_regs, int target, int adj, u_int reglist)
  {
    assem_debug("inline_writestub");
-@@ -5184,6 +7531,40 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+@@ -5184,6 +7539,40 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
    int rt=get_reg(i_regs->regmap,target);
    assert(rt>=0);
  
@@ -13895,7 +14132,7 @@ index 1e8f261..00adeae 100644
  #if NEW_DYNAREC <= NEW_DYNAREC_X64
    if(addr_const)
      emit_writeword_imm(addr_const,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.address);
-@@ -5195,20 +7576,37 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+@@ -5195,20 +7584,37 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
    }
  
    intptr_t ftable=0;
@@ -13933,7 +14170,7 @@ index 1e8f261..00adeae 100644
      emit_writeword(rt,(intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword);
      emit_writeword(target?rth:rt,((intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword)+4);
    }
-@@ -5231,6 +7629,14 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+@@ -5231,6 +7637,14 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
      emit_writeword(target?rth:rt,((intptr_t)&g_dev.r4300.new_dynarec_hot_state.wdword)+4);
    }
  
@@ -13948,7 +14185,7 @@ index 1e8f261..00adeae 100644
    int cc=get_reg(i_regs->regmap,CCREG);
    if(cc>=0) {
      emit_storereg(CCREG,cc);
-@@ -5271,6 +7677,10 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+@@ -5271,6 +7685,10 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
    if(cc>=0) {
      emit_loadreg(CCREG,cc);
    }
@@ -13959,7 +14196,7 @@ index 1e8f261..00adeae 100644
  }
  
  /**** Assemble ****/
-@@ -5286,6 +7696,14 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5286,6 +7704,14 @@ static void cop0_assemble(int i,struct regstat *i_regs)
      if(rt1[i]) {
        signed char t=get_reg(i_regs->regmap,rt1[i]);
        char copr=(source[i]>>11)&0x1f;
@@ -13974,7 +14211,7 @@ index 1e8f261..00adeae 100644
        if(t>=0) {
          reglist&=~(1<<t);
  
-@@ -5318,6 +7736,47 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5318,6 +7744,47 @@ static void cop0_assemble(int i,struct regstat *i_regs)
      signed char s=get_reg(i_regs->regmap,rs1[i]);
      char copr=(source[i]>>11)&0x1f;
      assert(s>=0);
@@ -14022,7 +14259,7 @@ index 1e8f261..00adeae 100644
  
      emit_writeword(s,(uintptr_t)&g_dev.r4300.new_dynarec_hot_state.rt);
  
-@@ -5361,6 +7820,9 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5361,6 +7828,9 @@ static void cop0_assemble(int i,struct regstat *i_regs)
          emit_loadreg(CCREG,cc);
        }
      }
@@ -14032,7 +14269,7 @@ index 1e8f261..00adeae 100644
  
      cop1_usable=0;
    }
-@@ -5451,32 +7913,56 @@ static void cop1_assemble(int i,struct regstat *i_regs)
+@@ -5451,32 +7921,56 @@ static void cop1_assemble(int i,struct regstat *i_regs)
    if (opcode2[i]==0) { // MFC1
      signed char tl=get_reg(i_regs->regmap,rt1[i]);
      if(tl>=0) {
@@ -14099,7 +14336,7 @@ index 1e8f261..00adeae 100644
    }
    else if (opcode2[i]==2) // CFC1
    {
-@@ -5501,8 +7987,11 @@ static void cop1_assemble(int i,struct regstat *i_regs)
+@@ -5501,8 +7995,11 @@ static void cop1_assemble(int i,struct regstat *i_regs)
      assert(sl>=0);
      if(copr==31)
      {
@@ -14112,7 +14349,7 @@ index 1e8f261..00adeae 100644
        set_rounding_mode(sl,temp);
      }
    }
-@@ -5510,6 +7999,23 @@ static void cop1_assemble(int i,struct regstat *i_regs)
+@@ -5510,6 +8007,23 @@ static void cop1_assemble(int i,struct regstat *i_regs)
  
  static void alu_assemble(int i,struct regstat *i_regs)
  {
@@ -14136,7 +14373,7 @@ index 1e8f261..00adeae 100644
    if(opcode2[i]>=0x20&&opcode2[i]<=0x23) { // ADD/ADDU/SUB/SUBU
      if(rt1[i]) {
        signed char s1,s2,t;
-@@ -5899,11 +8405,18 @@ static void imm16_assemble(int i,struct regstat *i_regs)
+@@ -5899,11 +8413,18 @@ static void imm16_assemble(int i,struct regstat *i_regs)
        sl=get_reg(i_regs->regmap,rs1[i]);
        if(tl>=0) {
          if(rs1[i]) {
@@ -14157,7 +14394,7 @@ index 1e8f261..00adeae 100644
            else {
              emit_addimm(sl,imm[i],tl);
            }
-@@ -6123,15 +8636,21 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
+@@ -6123,15 +8644,21 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
        th=get_reg(i_regs->regmap,rt1[i]|64);
        sl=get_reg(i_regs->regmap,rs1[i]);
        if(th>=0||tl>=0){
@@ -14187,7 +14424,7 @@ index 1e8f261..00adeae 100644
        }
      }
    }
-@@ -6143,13 +8662,16 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
+@@ -6143,13 +8670,16 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
        th=get_reg(i_regs->regmap,rt1[i]|64);
        sh=get_reg(i_regs->regmap,rs1[i]|64);
        if(tl>=0){
@@ -14205,7 +14442,7 @@ index 1e8f261..00adeae 100644
        }
      }
    }
-@@ -6160,12 +8682,15 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
+@@ -6160,12 +8690,15 @@ static void shiftimm_assemble(int i,struct regstat *i_regs)
        tl=get_reg(i_regs->regmap,rt1[i]);
        sh=get_reg(i_regs->regmap,rs1[i]|64);
        if(tl>=0){
@@ -14221,7 +14458,7 @@ index 1e8f261..00adeae 100644
        }
      }
    }
-@@ -6465,7 +8990,7 @@ static void store_assemble(int i,struct regstat *i_regs)
+@@ -6465,7 +8998,7 @@ static void store_assemble(int i,struct regstat *i_regs)
        }
      }
  
@@ -14230,7 +14467,7 @@ index 1e8f261..00adeae 100644
        #ifdef DESTRUCTIVE_SHIFT
        // The x86 shift operation is 'destructive'; it overwrites the
        // source register, so we need to make a copy first and use that.
-@@ -6835,13 +9360,34 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
+@@ -6835,13 +9368,34 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
      cop1_usable=1;
    }
    if (opcode[i]==0x39) { // SWC1 (get float address)
@@ -14270,7 +14507,7 @@ index 1e8f261..00adeae 100644
    }
  
  #ifndef INTERPRET_C1LS
-@@ -6909,7 +9455,7 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
+@@ -6909,7 +9463,7 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
        emit_writedword_indexed_tlb(th,tl,0,addr,map);
      }
  
@@ -14279,7 +14516,7 @@ index 1e8f261..00adeae 100644
        if (opcode[i]==0x39||opcode[i]==0x3D) { // SWC1/SDC1
          #ifdef DESTRUCTIVE_SHIFT
          addr=temp;
-@@ -6947,13 +9493,29 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
+@@ -6947,13 +9501,29 @@ static void c1ls_assemble(int i,struct regstat *i_regs)
  #endif
  
    if (opcode[i]==0x31) { // LWC1 (write float)
@@ -14314,7 +14551,7 @@ index 1e8f261..00adeae 100644
    }
  }
  
-@@ -8706,10 +11268,251 @@ static void pagespan_ds(void)
+@@ -8706,10 +11276,251 @@ static void pagespan_ds(void)
  #ifdef HAVE_LIBNX
  ALIGN(4096, char jit_memory[33554432]) __attribute__((section(".text")));
  #endif
@@ -14566,7 +14803,7 @@ index 1e8f261..00adeae 100644
  
  #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
    recomp_dbg_init();
-@@ -8768,8 +11571,15 @@ void new_dynarec_init(void)
+@@ -8768,8 +11579,15 @@ void new_dynarec_init(void)
    base_addr_rx = base_addr;
  #endif
  #elif NEW_DYNAREC == NEW_DYNAREC_ARM
@@ -14582,7 +14819,7 @@ index 1e8f261..00adeae 100644
    base_addr = g_dev.r4300.extra_memory;
    base_addr_rx = base_addr;
  #else
-@@ -8798,9 +11608,15 @@ void new_dynarec_init(void)
+@@ -8798,9 +11616,15 @@ void new_dynarec_init(void)
    int n;
    for(n=0x80000;n<0x80800;n++)
      g_dev.r4300.cached_interp.invalid_code[n]=1;
@@ -14600,7 +14837,7 @@ index 1e8f261..00adeae 100644
    memset(restore_candidate,0,sizeof(restore_candidate));
    copy_size=0;
    expirep=16384; // Expiry pointer, +2 blocks
-@@ -8810,8 +11626,14 @@ void new_dynarec_init(void)
+@@ -8810,8 +11634,14 @@ void new_dynarec_init(void)
    // Copy this into local area so we don't have to put it in every literal pool
    g_dev.r4300.new_dynarec_hot_state.invc_ptr=g_dev.r4300.cached_interp.invalid_code;
  #endif
@@ -14616,7 +14853,7 @@ index 1e8f261..00adeae 100644
  #else
    stop_after_jal=1;
  #endif
-@@ -8826,6 +11648,15 @@ void new_dynarec_init(void)
+@@ -8826,6 +11656,15 @@ void new_dynarec_init(void)
  
    tlb_speed_hacks();
    arch_init();
@@ -14632,7 +14869,7 @@ index 1e8f261..00adeae 100644
  }
  
  void new_dynarec_cleanup(void)
-@@ -8835,6 +11666,18 @@ void new_dynarec_cleanup(void)
+@@ -8835,6 +11674,18 @@ void new_dynarec_cleanup(void)
  #endif
  
    int n;
@@ -14651,7 +14888,7 @@ index 1e8f261..00adeae 100644
    for(n=0;n<4096;n++) ll_clear(jump_in+n);
    for(n=0;n<4096;n++) ll_clear(jump_out+n);
    for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
-@@ -8844,6 +11687,8 @@ void new_dynarec_cleanup(void)
+@@ -8844,6 +11695,8 @@ void new_dynarec_cleanup(void)
      VirtualFree(base_addr, 0, MEM_RELEASE);
    #elif NEW_DYNAREC == NEW_DYNAREC_ARM64 && CACHE_ADDR!=FIXED_CACHE_ADDR
      if (munmap (base_addr_rx, 1<<TARGET_SIZE_2) < 0) {DebugMessage(M64MSG_ERROR, "munmap() failed");}
@@ -14660,7 +14897,7 @@ index 1e8f261..00adeae 100644
    #else
      mprotect(base_addr, 1<<TARGET_SIZE_2, PROT_READ | PROT_WRITE);
    #endif
-@@ -8853,6 +11698,605 @@ void new_dynarec_cleanup(void)
+@@ -8853,6 +11706,605 @@ void new_dynarec_cleanup(void)
  #endif
  }
  
@@ -15266,7 +15503,7 @@ index 1e8f261..00adeae 100644
  int new_recompile_block(int addr)
  {
  #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
-@@ -8903,8 +12347,20 @@ int new_recompile_block(int addr)
+@@ -8903,8 +12355,20 @@ int new_recompile_block(int addr)
    }
    else {
      //DebugMessage(M64MSG_VERBOSE, "Compile at bogus memory address: %x ", (int)addr);
@@ -15287,7 +15524,7 @@ index 1e8f261..00adeae 100644
    }
  
    /* Pass 1: disassemble */
-@@ -8925,6 +12381,7 @@ int new_recompile_block(int addr)
+@@ -8925,6 +12389,7 @@ int new_recompile_block(int addr)
    //DebugMessage(M64MSG_VERBOSE, "addr = %x source = %x %x", addr,source,source[0]);
  
    /* Pass 1 disassembly */
@@ -15295,7 +15532,7 @@ index 1e8f261..00adeae 100644
  
    for(i=0;!done;i++) {
      bt[i]=0;likely[i]=0;ooo[i]=0;op2=0;
-@@ -9429,7 +12886,7 @@ int new_recompile_block(int addr)
+@@ -9429,7 +12894,7 @@ int new_recompile_block(int addr)
          // Stop if we're compiling junk
          if(type==UJUMP||type==CJUMP||type==SJUMP||type==RJUMP||type==FJUMP)
          {
@@ -15304,7 +15541,7 @@ index 1e8f261..00adeae 100644
            itype[i]=NOP;
            DebugMessage(M64MSG_VERBOSE, "Disabled speculative precompilation");
          }
-@@ -9440,22 +12897,71 @@ int new_recompile_block(int addr)
+@@ -9440,22 +12905,71 @@ int new_recompile_block(int addr)
          if((source[i+1]&0xfc00003f)==0x0d) done=1;
        }
        // Don't recompile stuff that's already compiled
@@ -15377,7 +15614,7 @@ index 1e8f261..00adeae 100644
    if(itype[i-1]==UJUMP||itype[i-1]==CJUMP||itype[i-1]==SJUMP||itype[i-1]==RJUMP||itype[i-1]==FJUMP) {
      if(start+i*4==pagelimit) {
        itype[i-1]=SPAN;
-@@ -9464,13 +12970,20 @@ int new_recompile_block(int addr)
+@@ -9464,13 +12978,20 @@ int new_recompile_block(int addr)
    assert(slen>0);
  
    /* Pass 2 - Register dependencies and branch targets */
@@ -15399,7 +15636,7 @@ index 1e8f261..00adeae 100644
    current.dirty=0;
    current.u=unneeded_reg[0];
    current.uu=unneeded_reg_upper[0];
-@@ -9828,7 +13341,11 @@ int new_recompile_block(int addr)
+@@ -9828,7 +13349,11 @@ int new_recompile_block(int addr)
                  if(rs2[i]) alloc_reg64(&current,i,rs2[i]);
                }
              }
@@ -15412,7 +15649,7 @@ index 1e8f261..00adeae 100644
              {
                ooo[i]=1;
                delayslot_alloc(&current,i+1);
-@@ -10051,7 +13568,11 @@ int new_recompile_block(int addr)
+@@ -10051,7 +13576,11 @@ int new_recompile_block(int addr)
        }
  
        // Make sure the allocator didn't do anything bad
@@ -15424,7 +15661,7 @@ index 1e8f261..00adeae 100644
        {
          int r;
          r=current.regmap[hr];
-@@ -10063,7 +13584,7 @@ int new_recompile_block(int addr)
+@@ -10063,7 +13592,7 @@ int new_recompile_block(int addr)
                {
                  //FIXME: delayslot_alloc realloc registers removed from cache by jump instruction, thus the missing dirty flag
                  assert(itype[i]==CJUMP);
@@ -15433,7 +15670,7 @@ index 1e8f261..00adeae 100644
                }
                //assert (((current.dirty>>hr)&1)!=0);
              }
-@@ -10086,7 +13607,21 @@ int new_recompile_block(int addr)
+@@ -10086,7 +13615,21 @@ int new_recompile_block(int addr)
        }
  
        // Create entry (branch target) regmap
@@ -15455,7 +15692,7 @@ index 1e8f261..00adeae 100644
        {
          int r,or;
          r=current.regmap[hr];
-@@ -10388,7 +13923,7 @@ int new_recompile_block(int addr)
+@@ -10388,7 +13931,7 @@ int new_recompile_block(int addr)
          if(rt1[i-1]==31) // JAL/JALR
          {
            // Subroutine call will return here, don't alloc any registers
@@ -15464,7 +15701,7 @@ index 1e8f261..00adeae 100644
            current.dirty=0;
            clear_all_regs(current.regmap);
            alloc_reg(&current,i,CCREG);
-@@ -10445,6 +13980,10 @@ int new_recompile_block(int addr)
+@@ -10445,6 +13988,10 @@ int new_recompile_block(int addr)
        regs[i].isconst=current.isconst;
        memcpy(constmap[i],current.constmap,sizeof(current.constmap));
      }
@@ -15475,7 +15712,7 @@ index 1e8f261..00adeae 100644
      for(hr=0;hr<HOST_REGS;hr++) {
        if(hr!=EXCLUDE_REG&&regs[i].regmap[hr]>=0) {
          if(regmap_pre[i][hr]!=regs[i].regmap[hr]) {
-@@ -10452,12 +13991,14 @@ int new_recompile_block(int addr)
+@@ -10452,12 +13999,14 @@ int new_recompile_block(int addr)
          }
        }
      }
@@ -15491,7 +15728,7 @@ index 1e8f261..00adeae 100644
  
    for (i=slen-1;i>=0;i--)
    {
-@@ -10467,18 +14008,18 @@ int new_recompile_block(int addr)
+@@ -10467,18 +14016,18 @@ int new_recompile_block(int addr)
        if(ba[i]<start || ba[i]>=(start+slen*4))
        {
          // Branch out of this block, don't need anything
@@ -15513,7 +15750,7 @@ index 1e8f261..00adeae 100644
            }
          }
        }
-@@ -10487,95 +14028,149 @@ int new_recompile_block(int addr)
+@@ -10487,95 +14036,149 @@ int new_recompile_block(int addr)
        {
          if(i<slen-2) {
            nr|=needed_reg[i+2];
@@ -15706,7 +15943,7 @@ index 1e8f261..00adeae 100644
        }
        // Don't store a register immediately after writing it,
        // may prevent dual-issue.
-@@ -10584,25 +14179,87 @@ int new_recompile_block(int addr)
+@@ -10584,25 +14187,87 @@ int new_recompile_block(int addr)
        if(i>0&&!bt[i]&&((regs[i].wasdirty>>hr)&1)) {
          if((regmap_pre[i][hr]>0&&regmap_pre[i][hr]<64&&!((unneeded_reg[i]>>regmap_pre[i][hr])&1)) ||
             (regmap_pre[i][hr]>64&&!((unneeded_reg_upper[i]>>(regmap_pre[i][hr]&63))&1)) ) {
@@ -15800,7 +16037,7 @@ index 1e8f261..00adeae 100644
      for(hr=0;hr<HOST_REGS;hr++)
      {
        if(!((nr>>hr)&1)) {
-@@ -10685,7 +14342,8 @@ int new_recompile_block(int addr)
+@@ -10685,7 +14350,8 @@ int new_recompile_block(int addr)
            if(i>0)
            {
              int d1=0,d2=0,map=-1,temp=-1;
@@ -15810,7 +16047,7 @@ index 1e8f261..00adeae 100644
              {
                d1=dep1[i];
                d2=dep2[i];
-@@ -10730,6 +14388,17 @@ int new_recompile_block(int addr)
+@@ -10730,6 +14396,17 @@ int new_recompile_block(int addr)
    }
  
    /* Pass 5 - Pre-allocate registers */
@@ -15828,7 +16065,7 @@ index 1e8f261..00adeae 100644
  
    // If a register is allocated during a loop, try to allocate it for the
    // entire loop, if possible.  This avoids loading/storing registers
-@@ -10762,10 +14431,15 @@ int new_recompile_block(int addr)
+@@ -10762,10 +14439,15 @@ int new_recompile_block(int addr)
              if(f_regmap[hr]!=regs[i].regmap[hr]) {
                // dealloc old register
                int n;
@@ -15844,7 +16081,7 @@ index 1e8f261..00adeae 100644
                // and alloc new one
                f_regmap[hr]=regs[i].regmap[hr];
              }
-@@ -10779,10 +14453,15 @@ int new_recompile_block(int addr)
+@@ -10779,10 +14461,15 @@ int new_recompile_block(int addr)
              if(f_regmap[hr]!=branch_regs[i].regmap[hr]) {
                // dealloc old register
                int n;
@@ -15860,7 +16097,7 @@ index 1e8f261..00adeae 100644
                // and alloc new one
                f_regmap[hr]=branch_regs[i].regmap[hr];
              }
-@@ -10872,10 +14551,10 @@ int new_recompile_block(int addr)
+@@ -10872,10 +14559,10 @@ int new_recompile_block(int addr)
                          regs[k].regmap_entry[hr]=f_regmap[hr];
                          regs[k].regmap[hr]=f_regmap[hr];
                          regmap_pre[k+1][hr]=f_regmap[hr];
@@ -15875,7 +16112,7 @@ index 1e8f261..00adeae 100644
                          regs[k].wasconst&=~(1LL<<hr);
                          regs[k].isconst&=~(1LL<<hr);
                          k++;
-@@ -10890,24 +14569,24 @@ int new_recompile_block(int addr)
+@@ -10890,24 +14577,24 @@ int new_recompile_block(int addr)
                        //DebugMessage(M64MSG_VERBOSE, "OK fill %x (r%d)",start+i*4,hr);
                        regs[i].regmap_entry[hr]=f_regmap[hr];
                        regs[i].regmap[hr]=f_regmap[hr];
@@ -15910,7 +16147,7 @@ index 1e8f261..00adeae 100644
                          assert((branch_regs[i].is32&(1LL<<(f_regmap[hr]&63)))==
                            (regs[i+2].was32&(1LL<<(f_regmap[hr]&63))));
                        }
-@@ -10918,18 +14597,18 @@ int new_recompile_block(int addr)
+@@ -10918,18 +14605,18 @@ int new_recompile_block(int addr)
                      // but may dirty it in pass 6
                      regs[k].regmap_entry[hr]=f_regmap[hr];
                      regs[k].regmap[hr]=f_regmap[hr];
@@ -15932,7 +16169,7 @@ index 1e8f261..00adeae 100644
                          assert((branch_regs[k].is32&(1LL<<(f_regmap[hr]&63)))==
                            (regs[k+2].was32&(1LL<<(f_regmap[hr]&63))));//DebugMessage(M64MSG_VERBOSE, "Extend CC, %x -> %x",start+k*4,start+j*4);
                        }
-@@ -10937,7 +14616,7 @@ int new_recompile_block(int addr)
+@@ -10937,7 +14624,7 @@ int new_recompile_block(int addr)
                      else
                      {
                        regmap_pre[k+1][hr]=f_regmap[hr];
@@ -15941,7 +16178,7 @@ index 1e8f261..00adeae 100644
                      }
                    }
                    if(regs[j].regmap[hr]==f_regmap[hr])
-@@ -10998,7 +14677,11 @@ int new_recompile_block(int addr)
+@@ -10998,7 +14685,11 @@ int new_recompile_block(int addr)
        }
      }else{
        // Non branch or undetermined branch target
@@ -15953,7 +16190,7 @@ index 1e8f261..00adeae 100644
        {
          if(hr!=EXCLUDE_REG) {
            if(regs[i].regmap[hr]>64) {
-@@ -11009,10 +14692,15 @@ int new_recompile_block(int addr)
+@@ -11009,10 +14700,15 @@ int new_recompile_block(int addr)
              if(f_regmap[hr]!=regs[i].regmap[hr]) {
                // dealloc old register
                int n;
@@ -15969,7 +16206,7 @@ index 1e8f261..00adeae 100644
                // and alloc new one
                f_regmap[hr]=regs[i].regmap[hr];
              }
-@@ -11035,8 +14723,8 @@ int new_recompile_block(int addr)
+@@ -11035,8 +14731,8 @@ int new_recompile_block(int addr)
              regs[k].regmap_entry[HOST_CCREG]=CCREG;
              regs[k].regmap[HOST_CCREG]=CCREG;
              regmap_pre[k+1][HOST_CCREG]=CCREG;
@@ -15980,7 +16217,7 @@ index 1e8f261..00adeae 100644
              regs[k].wasconst&=~(1<<HOST_CCREG);
              regs[k].isconst&=~(1<<HOST_CCREG);
              k++;
-@@ -11062,8 +14750,8 @@ int new_recompile_block(int addr)
+@@ -11062,8 +14758,8 @@ int new_recompile_block(int addr)
                regs[k].regmap_entry[HOST_CCREG]=CCREG;
                regs[k].regmap[HOST_CCREG]=CCREG;
                regmap_pre[k+1][HOST_CCREG]=CCREG;
@@ -15991,7 +16228,7 @@ index 1e8f261..00adeae 100644
                regs[k].wasconst&=~(1<<HOST_CCREG);
                regs[k].isconst&=~(1<<HOST_CCREG);
                k++;
-@@ -11084,6 +14772,10 @@ int new_recompile_block(int addr)
+@@ -11084,6 +14780,10 @@ int new_recompile_block(int addr)
      }
    }
  
@@ -16002,7 +16239,7 @@ index 1e8f261..00adeae 100644
    // Cache memory offset or tlb map pointer if a register is available
    #ifndef HOST_IMM_ADDR32
    #ifndef RAM_OFFSET
-@@ -11224,18 +14916,18 @@ int new_recompile_block(int addr)
+@@ -11224,18 +14924,18 @@ int new_recompile_block(int addr)
              assert(regs[j].regmap[maxscore]<0);
              if(j>loop_start[maxscore]) regs[j].regmap_entry[maxscore]=reg;
              regs[j].regmap[maxscore]=reg;
@@ -16025,7 +16262,7 @@ index 1e8f261..00adeae 100644
                }
                // loop optimization (loop_preload)
                int t=(ba[j]-start)>>2;
-@@ -11248,7 +14940,7 @@ int new_recompile_block(int addr)
+@@ -11248,7 +14948,7 @@ int new_recompile_block(int addr)
              {
                if(j<1||(itype[j-1]!=RJUMP&&itype[j-1]!=UJUMP&&itype[j-1]!=CJUMP&&itype[j-1]!=SJUMP&&itype[j-1]!=FJUMP)) {
                  regmap_pre[j+1][maxscore]=reg;
@@ -16034,7 +16271,7 @@ index 1e8f261..00adeae 100644
                }
              }
            }
-@@ -11264,6 +14956,10 @@ int new_recompile_block(int addr)
+@@ -11264,6 +14964,10 @@ int new_recompile_block(int addr)
    }
    #endif
  
@@ -16045,7 +16282,7 @@ index 1e8f261..00adeae 100644
    // This allocates registers (if possible) one instruction prior
    // to use, which can avoid a load-use penalty on certain CPUs.
    for(i=0;i<slen-1;i++)
-@@ -11288,8 +14984,8 @@ int new_recompile_block(int addr)
+@@ -11288,8 +14992,8 @@ int new_recompile_block(int addr)
                  regs[i].isconst&=~(1<<hr);
                  regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                  constmap[i][hr]=constmap[i+1][hr];
@@ -16056,7 +16293,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
              }
-@@ -11305,8 +15001,8 @@ int new_recompile_block(int addr)
+@@ -11305,8 +15009,8 @@ int new_recompile_block(int addr)
                  regs[i].isconst&=~(1<<hr);
                  regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                  constmap[i][hr]=constmap[i+1][hr];
@@ -16067,7 +16304,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
              }
-@@ -11323,8 +15019,8 @@ int new_recompile_block(int addr)
+@@ -11323,8 +15027,8 @@ int new_recompile_block(int addr)
                  regs[i].isconst&=~(1<<hr);
                  regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                  constmap[i][hr]=constmap[i+1][hr];
@@ -16078,7 +16315,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
              }
-@@ -11345,8 +15041,8 @@ int new_recompile_block(int addr)
+@@ -11345,8 +15049,8 @@ int new_recompile_block(int addr)
                    regs[i].isconst&=~(1<<hr);
                    regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                    constmap[i][hr]=constmap[i+1][hr];
@@ -16089,7 +16326,7 @@ index 1e8f261..00adeae 100644
                    free_regs--;
                  }
                  else if((nr=get_reg2(regs[i].regmap,regs[i+1].regmap,-1))>=0&&free_regs>0)
-@@ -11361,10 +15057,10 @@ int new_recompile_block(int addr)
+@@ -11361,10 +15065,10 @@ int new_recompile_block(int addr)
                    regs[i+1].regmap_entry[nr]=MGEN1+((i+1)&1);
                    regs[i].isconst&=~(1<<nr);
                    regs[i+1].isconst&=~(1<<nr);
@@ -16104,7 +16341,7 @@ index 1e8f261..00adeae 100644
                    free_regs--;
                  }
                }
-@@ -11386,8 +15082,8 @@ int new_recompile_block(int addr)
+@@ -11386,8 +15090,8 @@ int new_recompile_block(int addr)
                  regs[i].isconst&=~(1<<hr);
                  regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                  constmap[i][hr]=constmap[i+1][hr];
@@ -16115,7 +16352,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
              }
-@@ -11405,8 +15101,8 @@ int new_recompile_block(int addr)
+@@ -11405,8 +15109,8 @@ int new_recompile_block(int addr)
                  regs[i].isconst&=~(1<<hr);
                  regs[i].isconst|=regs[i+1].isconst&(1<<hr);
                  constmap[i][hr]=constmap[i+1][hr];
@@ -16126,7 +16363,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
                else if((nr=get_reg2(regs[i].regmap,regs[i+1].regmap,-1))>=0&&free_regs>0)
-@@ -11421,10 +15117,10 @@ int new_recompile_block(int addr)
+@@ -11421,10 +15125,10 @@ int new_recompile_block(int addr)
                  regs[i+1].regmap_entry[nr]=rs1[i+1];
                  regs[i].isconst&=~(1<<nr);
                  regs[i+1].isconst&=~(1<<nr);
@@ -16141,7 +16378,7 @@ index 1e8f261..00adeae 100644
                  free_regs--;
                }
              }
-@@ -11443,8 +15139,8 @@ int new_recompile_block(int addr)
+@@ -11443,8 +15147,8 @@ int new_recompile_block(int addr)
                  regmap_pre[i+1][hr]=AGEN1+((i+1)&1);
                  regs[i+1].regmap_entry[hr]=AGEN1+((i+1)&1);
                  regs[i].isconst&=~(1<<hr);
@@ -16152,7 +16389,7 @@ index 1e8f261..00adeae 100644
                }
              }
            }
-@@ -11453,10 +15149,18 @@ int new_recompile_block(int addr)
+@@ -11453,10 +15157,18 @@ int new_recompile_block(int addr)
      }
    }
  
@@ -16171,7 +16408,7 @@ index 1e8f261..00adeae 100644
  
    provisional_r32();
  
-@@ -11560,7 +15264,11 @@ int new_recompile_block(int addr)
+@@ -11560,7 +15272,11 @@ int new_recompile_block(int addr)
  
      // Dirty registers which are 32-bit, require 32-bit input
      // as they will be written as 32-bit values
@@ -16183,7 +16420,7 @@ index 1e8f261..00adeae 100644
      {
        if(regs[i].regmap_entry[hr]>0&&regs[i].regmap_entry[hr]<64) {
          if((regs[i].was32>>regs[i].regmap_entry[hr])&(regs[i].wasdirty>>hr)&1) {
-@@ -11577,6 +15285,7 @@ int new_recompile_block(int addr)
+@@ -11577,6 +15293,7 @@ int new_recompile_block(int addr)
    }
  
    /* Pass 8 - Assembly */
@@ -16191,7 +16428,7 @@ index 1e8f261..00adeae 100644
    linkcount=0;stubcount=0;
    ds=0;is_delayslot=0;
    cop1_usable=0;
-@@ -11587,7 +15296,7 @@ int new_recompile_block(int addr)
+@@ -11587,7 +15304,7 @@ int new_recompile_block(int addr)
    #endif
  
    copy=NULL;
@@ -16200,7 +16437,7 @@ index 1e8f261..00adeae 100644
    assert(copy);
    copy_size+=((slen*4)+4);
    //DebugMessage(M64MSG_VERBOSE, "Currently used memory for copy: %d",copy_size);
-@@ -11599,6 +15308,9 @@ int new_recompile_block(int addr)
+@@ -11599,6 +15316,9 @@ int new_recompile_block(int addr)
      ds=1;
      pagespan_ds();
    }
@@ -16210,7 +16447,7 @@ index 1e8f261..00adeae 100644
    for(i=0;i<slen;i++)
    {
  #if ASSEM_DEBUG
-@@ -11633,7 +15345,29 @@ int new_recompile_block(int addr)
+@@ -11633,7 +15353,29 @@ int new_recompile_block(int addr)
          loop_preload(regmap_pre[i],regs[i].regmap_entry);
        }
        // branch target entry point
@@ -16240,7 +16477,7 @@ index 1e8f261..00adeae 100644
        assem_debug("<->");
        // load regs
        if(regs[i].regmap_entry[HOST_CCREG]==CCREG&&regs[i].regmap[HOST_CCREG]!=CCREG)
-@@ -11669,6 +15403,21 @@ int new_recompile_block(int addr)
+@@ -11669,6 +15411,21 @@ int new_recompile_block(int addr)
        if(itype[i]==STORE||itype[i]==STORELR||(opcode[i]&0x3b)==0x39)
          load_regs(regs[i].regmap_entry,regs[i].regmap,regs[i].was32,INVCP,INVCP);
        if(bt[i]) cop1_usable=0;
@@ -16262,7 +16499,7 @@ index 1e8f261..00adeae 100644
        // assemble
        switch(itype[i]) {
          case ALU:
-@@ -11719,7 +15468,12 @@ int new_recompile_block(int addr)
+@@ -11719,7 +15476,12 @@ int new_recompile_block(int addr)
            pagespan_assemble(i,&regs[i]);break;
        }
        if(itype[i]==UJUMP||itype[i]==RJUMP||(source[i]>>16)==0x1000)
@@ -16275,7 +16512,7 @@ index 1e8f261..00adeae 100644
        else
          literal_pool_jumpover(256);
      }
-@@ -11727,6 +15481,11 @@ int new_recompile_block(int addr)
+@@ -11727,6 +15489,11 @@ int new_recompile_block(int addr)
    //assert(itype[i-2]==UJUMP||itype[i-2]==RJUMP||(source[i-2]>>16)==0x1000);
    // If the block did not end with an unconditional branch,
    // add a jump to the next instruction.
@@ -16287,7 +16524,7 @@ index 1e8f261..00adeae 100644
    if(i>1) {
      if(itype[i-2]!=UJUMP&&itype[i-2]!=RJUMP&&(source[i-2]>>16)!=0x1000&&itype[i-1]!=SPAN) {
        assert(itype[i-1]!=UJUMP&&itype[i-1]!=CJUMP&&itype[i-1]!=SJUMP&&itype[i-1]!=RJUMP&&itype[i-1]!=FJUMP);
-@@ -11800,6 +15559,10 @@ int new_recompile_block(int addr)
+@@ -11800,6 +15567,10 @@ int new_recompile_block(int addr)
    }
  
    /* Pass 9 - Linker */
@@ -16298,7 +16535,7 @@ index 1e8f261..00adeae 100644
    for(i=0;i<linkcount;i++)
    {
      assem_debug("%8x -> %8x",link_addr[i][0],link_addr[i][1]);
-@@ -11853,7 +15616,13 @@ int new_recompile_block(int addr)
+@@ -11853,7 +15624,13 @@ int new_recompile_block(int addr)
          if(vpage>2048) vpage=2048+(vpage&2047);
          literal_pool(256);
          //if(!(is32[i]&(~unneeded_reg_upper[i])&~(1LL<<CCREG)))
@@ -16312,7 +16549,7 @@ index 1e8f261..00adeae 100644
          {
            assem_debug("%8x (%d) <- %8x",instr_addr[i],i,start+i*4);
            assem_debug("jump_in: %x",start+i*4);
-@@ -11867,16 +15636,22 @@ int new_recompile_block(int addr)
+@@ -11867,16 +15644,22 @@ int new_recompile_block(int addr)
            // Don't add new entries.  We'll insert the
            // ones that actually get used in check_addr().
            struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
@@ -16339,7 +16576,7 @@ index 1e8f261..00adeae 100644
            assem_debug("%8x (%d) <- %8x",instr_addr[i],i,start+i*4);
            assem_debug("jump_in: %x (restricted - %x)",start+i*4,r);
            //intptr_t entry_point=(intptr_t)out;
-@@ -11915,26 +15690,56 @@ int new_recompile_block(int addr)
+@@ -11915,26 +15698,56 @@ int new_recompile_block(int addr)
  
    // If we're within 256K of the end of the buffer,
    // start over from the beginning. (Is 256K enough?)
@@ -16392,12 +16629,18 @@ index 1e8f261..00adeae 100644
 +/* Pass 10 - Free memory by expiring oldest blocks: up to end */
 +static void ctr64_expire_to(int end)
 +{
-+  int i;
++  int i, ctr64_killed_ptrs = 0;
 +#endif
    while(expirep!=end)
    {
      int shift=TARGET_SIZE_2-3; // Divide into 8 blocks
-@@ -11958,17 +15763,19 @@ int new_recompile_block(int addr)
+@@ -11953,22 +15766,25 @@ int new_recompile_block(int addr)
+         // Clear pointers
+         ll_kill_pointers(jump_out[expirep&2047],base,shift);
+         ll_kill_pointers(jump_out[(expirep&2047)+2048],base,shift);
++        ctr64_killed_ptrs = 1;
+         break;
+       case 2:
          // Clear hash table
          for(i=0;i<32;i++) {
            struct ll_entry **ht_bin=hash_table[((expirep&2047)<<5)+i];
@@ -16427,7 +16670,7 @@ index 1e8f261..00adeae 100644
          }
          break;
        case 3:
-@@ -11977,11 +15784,39 @@ int new_recompile_block(int addr)
+@@ -11977,11 +15793,43 @@ int new_recompile_block(int addr)
          if((expirep&2047)==0)
            do_clear_cache();
          #endif
@@ -16463,6 +16706,10 @@ index 1e8f261..00adeae 100644
      }
      expirep=(expirep+1)&65535;
    }
++  #if NEW_DYNAREC >= NEW_DYNAREC_ARM
++  if (ctr64_killed_ptrs)
++    do_clear_cache();
++  #endif
 +#if !defined(__3DS__)
    return 0;
 +#endif
@@ -17439,6 +17686,42 @@ index 99767bc..91940d7 100644
      if (!sp->rsp_task_locked)
      {
          sp->regs[SP_STATUS_REG] |=
+diff --git a/mupen64plus-core/src/device/rcp/vi/vi_controller.c b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+index e3b035d..c483ea4 100644
+--- a/mupen64plus-core/src/device/rcp/vi/vi_controller.c
++++ b/mupen64plus-core/src/device/rcp/vi/vi_controller.c
+@@ -100,7 +100,31 @@ void read_vi_regs(void* opaque, uint32_t address, uint32_t* value)
+         uint32_t* next_vi = get_event(&vi->mi->r4300->cp0.q, VI_INT);
+         if (next_vi != NULL) {
+             cp0_update_count(vi->mi->r4300);
++#ifdef __3DS__
++            /* ctr64: games that wait for a scanline read this register in a loop, and the ARM11
++             * has no divide instruction. Multiply by a cached reciprocal and correct the
++             * estimate: exactly the same quotient as the division. */
++            {
++                static uint32_t recip_d, recip_m;
++                const uint32_t n = vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG]);
++                const uint32_t d = vi->count_per_scanline;
++                if (d < 2) {
++                    vi->regs[VI_CURRENT_REG] = n / d;
++                } else {
++                    uint32_t q;
++                    if (d != recip_d) {
++                        recip_d = d;
++                        recip_m = (uint32_t)(0x100000000ULL / d);
++                    }
++                    q = (uint32_t)(((uint64_t)n * recip_m) >> 32); /* true quotient or one less */
++                    if (n - q * d >= d)
++                        ++q;
++                    vi->regs[VI_CURRENT_REG] = q;
++                }
++            }
++#else
+             vi->regs[VI_CURRENT_REG] = (vi->delay - (*next_vi - cp0_regs[CP0_COUNT_REG])) / vi->count_per_scanline;
++#endif
+ 
+             /* wrap around VI_CURRENT_REG if needed */
+             if (vi->regs[VI_CURRENT_REG] >= vi->regs[VI_V_SYNC_REG])
 diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
 index 6a90cf0..3e2f1f0 100644
 --- a/mupen64plus-core/src/main/rom.c
