@@ -18,6 +18,7 @@
 !/scripts/package-release.ps1
 
 /tools/*
+!/tools/extreme_g_triage.py
 !/tools/ui/
 # the art generators stay local; their outputs (ctr64/cia/icon.png, banner.bnr,
 # ctr64/src/ui/icons_img.h, n64pad_img.h) are in the repository

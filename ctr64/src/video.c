@@ -338,6 +338,7 @@ void video_draw_to_screen(const void *tex, u16 tw, u16 th, GPU_TEXCOLOR fmt, u16
     draw_screen_quad(tex, tw, th, fmt, w, h, top_is_t0, linear, (video_width() - 320) / 2, (video_width() + 320) / 2);
 }
 
+#if !defined(CTR64_RA) /* RetroArch core: ra/ra_glue.c (the image goes to RetroArch) */
 void video_draw_fullscreen(const void *tex, u16 tw, u16 th, GPU_TEXCOLOR fmt, u16 w, u16 h,
                            bool top_is_t0, bool linear)
 {
@@ -498,3 +499,4 @@ void video_present_target(const PicaTarget *t)
 {
     pica_frame_end(t, video_lcd());
 }
+#endif

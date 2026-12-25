@@ -165,11 +165,23 @@ static void wait_fence(u64 fence)
     ctr64_gcrumb = gprev;
 }
 
+/* Waits until the GX queue is idle. Re-checks every 1 ms: a wakeup between cores can get lost
+ * (gfx_async.c WAKE_RECHECK_NS); an endless wait here hung the RetroArch core (2026-12-05). */
+unsigned pica_queue_idle_polls; /* 1 ms polls that found the queue still busy (ra_glue.c stats) */
+static void queue_wait_idle(void)
+{
+    const char *gprev = ctr64_gcrumb;
+    ctr64_gcrumb = "pica: queue idle";
+    while (!gxCmdQueueWait(&P.queue, 1000000))
+        pica_queue_idle_polls++;
+    ctr64_gcrumb = gprev;
+}
+
 /* Drops completed entries so the fixed-size queue never overflows. Only legal when idle. */
 unsigned pica_queue_drains; /* full GX queue: waited for the GPU to finish everything (stats.log) */
 static void queue_recycle(void)
 {
-    gxCmdQueueWait(&P.queue, -1);
+    queue_wait_idle();
     LightLock_Lock(&g_present_lock);
     P.base += P.queue.numEntries; /* before Stop: stopping an idle queue clears it */
     gxCmdQueueStop(&P.queue);
@@ -350,6 +362,12 @@ static struct {
 static u32 g_sub_seq;
 
 /* Closes the command list recorded so far and queues it for execution. */
+#if defined(CTR64_RA)
+void ctr64_gpu_gate_check(const char *where); /* ra/ra_glue.c */
+#else
+#define ctr64_gpu_gate_check(where) ((void)0)
+#endif
+
 static void submit_commands(void)
 {
     Slot *s = &P.slots[P.cur];
@@ -358,6 +376,7 @@ static void submit_commands(void)
 
     if (!gpuCmdBufOffset)
         return;
+    ctr64_gpu_gate_check("submit_commands");
     pica_state_flush_framebuffer();
     GPUCMD_Split(&list, &words);
 
@@ -611,10 +630,18 @@ bool pica_init(void)
     gxCmdQueueRun(&P.queue);
     aptHook(&P.apt_cookie, apt_hook, NULL);
     P.cur = SLOT_COUNT - 1;
+#if defined(CTR64_RA)
+    /* RetroArch core: no present thread. RetroArch owns the screens, and ctr64's GX queue is bound
+     * only inside retro_run (pica_ra_bind); a thread presenting on its own clock wrote into
+     * RetroArch's state (0.9.4 port: a video-worker crash or a stop in ~1 of 5 New 3DS runs). */
+    const bool late_present = true;
+#else
     FILE *legacy = fopen("sdmc:/3ds/ctr64/latepresent.txt", "r");
+    const bool late_present = legacy != NULL;
     if (legacy)
         fclose(legacy);
-    else {
+#endif
+    if (!late_present) {
         s32 priority = 0x30;
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         g_present_thread = threadCreate(present_worker, NULL, 8 * 1024, priority - 1, -2, false);
@@ -635,7 +662,7 @@ void pica_exit(void)
         threadFree(g_present_thread);
         g_present_thread = NULL;
     }
-    gxCmdQueueWait(&P.queue, -1);
+    queue_wait_idle();
     gxCmdQueueStop(&P.queue);
     gxCmdQueueClear(&P.queue);
     GX_BindQueue(NULL);
@@ -678,6 +705,7 @@ void pica_stats_reset_vblank(void)
 
 void pica_frame_begin(void)
 {
+    ctr64_gpu_gate_check("pica_frame_begin");
     u64 now = svcGetSystemTick();
 
     if (P.tick_last_begin)
@@ -971,6 +999,9 @@ void pica_frame_end(const PicaTarget *screen, gfxScreen_t lcd)
 
     if (g_present_thread && P.top_fb[2] && P.lcd == GFX_TOP && !P.wide && pica_flashwatch)
         flash_check(P.top_fb[(P.top_next + 2) % 3]);
+#if defined(CTR64_RA)
+    screen = NULL; /* RetroArch core: RetroArch owns the screens (video.c's self-test frame stays off) */
+#endif
     if (screen && lcd == P.lcd && top_buffers()) {
         u32 dim = GX_BUFFER_DIM(screen->width, screen->height);
         queue_reserve(1);
@@ -1036,6 +1067,38 @@ void pica_untile_async(const void *src, u16 width, u16 rows, void *dst, u32 bpp)
                            GX_TRANSFER_IN_FORMAT(xfer_fmt(bpp)) | GX_TRANSFER_OUT_FORMAT(xfer_fmt(bpp)) |
                            GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO)));
 }
+
+#if defined(CTR64_RA)
+/* RetroArch core: the presented image as linear RGB565 for RetroArch (ra/ra_glue.c) */
+void pica_untile_rgb565_async(const void *src, u16 width, u16 rows, void *dst)
+{
+    pica_flush();
+    queue_reserve(1);
+    GX_DisplayTransfer((u32 *)src, GX_BUFFER_DIM(width, rows), (u32 *)dst, GX_BUFFER_DIM(width, rows),
+                       GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                           GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+}
+
+/* RetroArch core: ctr64's GX queue is libctru's current one only inside retro_run */
+void pica_ra_bind(bool on)
+{
+    GX_BindQueue(on ? &P.queue : NULL);
+}
+
+/* RetroArch core: closes the frame in progress without presenting (everything built so far is
+ * submitted). The next GPU call begins a new frame and with it sets all GPU state again, so
+ * RetroArch may use the GPU in between (ra/ra_glue.c parks the graphics thread around it). */
+void pica_ra_park(void)
+{
+    if (!P.in_frame)
+        return;
+    submit_commands();
+    P.slots[P.cur].fence = queue_enqueued();
+    GPUCMD_SetBuffer(NULL, 0, 0);
+    P.in_frame = false;
+}
+#endif
 
 /* 2x2 box downscale of a tiled RGBA8 (bpp 4) or RGBA5551 (2) image (width x rows, multiples of 16) into a linear
  * (width/2) x (rows/2) image, queued after everything submitted so far: the transfer engine's

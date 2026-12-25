@@ -19,9 +19,16 @@ private:
     bool _start() override
     {
         m_bFullscreen = true;
+#if defined(CTR64_RA)
+        /* RetroArch core: the window is the N64 image (4:3); RetroArch scales it */
+        m_screenWidth = m_width = 320;
+        m_screenHeight = m_height = 240;
+        ctr64UpdateLayout(320);
+#else
         m_screenWidth = m_width = video_width();
         m_screenHeight = m_height = 240;
         ctr64UpdateLayout(ctr64_bottom_game_applied() ? 320 : video_width());
+#endif
         return true;
     }
     void _stop() override {}
